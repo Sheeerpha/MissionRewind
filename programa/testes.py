@@ -2831,7 +2831,9 @@ def balao_aparece_perto_de_onde_a_pessoa_mexeu():
             # (logo abaixo da faixa e dos botões "Resetar tudo / Voltar missões", sem tampar nenhum)
             mx, my, mw, mh = caixa(app.cartoes_modo)
             limite = max(fy + fh, my + mh) if app.cartoes_modo.winfo_ismapped() else fy + fh
-            assert app.balao.lado == 'dentro' and px_ <= bx and fy + fh <= by < limite + 60, (by, fy, fh, my, mh)
+            # (a altura exata depende do tamanho da tela: no GitHub a tela é pequena e tudo desce um pouco)
+            assert app.balao.lado == 'dentro' and px_ <= bx and fy + fh <= by, (by, fy, fh, my, mh)
+            assert by + bh <= app.winfo_height(), ('saiu da janela', by, bh, app.winfo_height())
             assert not (app.cartoes_modo.winfo_ismapped() and by < my + mh and my < by + bh), 'cobriu os modos'
             # menu ⚙ aberto: o balão fica AO LADO do menu, sem tampar as opções
             app.alternar_config(True)
