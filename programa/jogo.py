@@ -2,7 +2,7 @@
 
 Nenhum texto do jogo vai dentro do programa: as tabelas (dados_missoes.py) só têm o hash do nome de
 cada missão, e o texto vem do arquivo de traduções do jogo instalado (Steam ou Epic), no idioma do
-programa. O resultado fica guardado em %LOCALAPPDATA%\\ResetMissionsCOTW\\nomes_missoes.json para
+programa. O resultado fica guardado em %LOCALAPPDATA%\\MissionRewind\\nomes_missoes.json para
 abrir rápido nas próximas vezes (é refeito sozinho quando o jogo é atualizado).
 
 Formato (descoberto em 20/11/2026): archives_win64\\gameN.tab = 'TAB\\0', u16 2, u16 1, u32 alinhamento,

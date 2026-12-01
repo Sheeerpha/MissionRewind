@@ -96,7 +96,8 @@ def guardar_imagem(widget, chave, fazer):
     """Cria a imagem uma vez por janela principal (as imagens do Tk somem se ninguém as guardar)."""
     raiz = widget._root()
     cache = raiz.__dict__.setdefault('_cache_imagens', {})
-    chave = (temas.atual(),) + tuple(chave)
+    chave = (temas.atual(), temas.estilo(), temas.ACESSIBILIDADE['daltonismo'],
+             temas.ACESSIBILIDADE['contraste']) + tuple(chave)
     if chave not in cache:
         cache[chave] = fazer().imagem(raiz)
     return cache[chave]
@@ -124,6 +125,8 @@ def img_circulo(widget, estado, fundo, tam=None):
             p.circulo(m, m, m - 0.5, c['destaque'])
         elif estado == 'aviso':
             p.circulo(m, m, m - 0.5, c['aviso'])
+        elif estado == 'erro':
+            p.circulo(m, m, m - 0.5, c['erro'])
         elif estado == 'quente':
             p.circulo(m, m, m - 0.5, c['quente'])
         else:
@@ -201,7 +204,7 @@ class Circulo(tk.Canvas):
         c = temas.CORES[temas.atual()]
         self.itemconfigure(self._img, image=img_circulo(self, estado, self.fundo, self.tam))
         texto = '' if estado == 'feito' else self.numero
-        cor = {'atual': c['destaque_texto'], 'aviso': '#ffffff', 'quente': '#ffffff'}.get(estado, c['fraco'])
+        cor = {'atual': c['destaque_texto'], 'aviso': '#ffffff', 'erro': '#ffffff', 'quente': '#ffffff'}.get(estado, c['fraco'])
         self.itemconfigure(self._txt, text=texto, fill=cor)
 
 
@@ -270,20 +273,26 @@ class SeletorIdioma(Link):
 class Pilula(tk.Canvas):
     """Botão arredondado de tom quente: "☕ Gostou? Apoie o projeto"."""
 
-    def __init__(self, pai, texto, comando, fundo=None, icone='☕'):
+    def __init__(self, pai, texto, comando, fundo=None, icone='☕', tom='quente'):
         c = temas.CORES[temas.atual()]
+        suave = c[f'{tom}_suave']
+        borda = c.get(f'{tom}_borda') or temas._misturar(c[tom], suave, 0.55)
+        forte = c[tom]
         self.fundo = fundo or c['fundo']
-        f = tkfont.Font(family=temas.FONTE, size=9, weight='bold')
+        f = tkfont.Font(font=temas.fonte(9, 'bold'))
         px = temas.px
         alt, ic = px(30), px(22)
         larg = px(6) + ic + px(8) + f.measure(texto) + px(14)
         super().__init__(pai, width=larg, height=alt, bg=self.fundo, highlightthickness=0, bd=0, cursor='hand2')
-        self.normal = img_ret(self, larg, alt, alt / 2, c['quente_suave'], self.fundo, c['quente_borda'], 1.0)
-        self.hover = img_ret(self, larg, alt, alt / 2, c['quente_suave'], self.fundo, c['quente'], 1.5)
+        self.normal = img_ret(self, larg, alt, alt / 2, suave, self.fundo, borda, 1.0)
+        self.hover = img_ret(self, larg, alt, alt / 2, suave, self.fundo, forte, 1.5)
         self._fundo_img = self.create_image(0, 0, anchor='nw', image=self.normal)
-        self.create_image(px(5), (alt - ic) // 2, anchor='nw', image=img_circulo(self, 'quente', c['quente_suave'], ic))
-        self._icone = self.create_text(px(5) + ic / 2, alt / 2, text=icone, fill='#ffffff', font=temas.fonte(8))
-        self.create_text(px(5) + ic + px(8), alt / 2, text=texto, anchor='w', fill=c['quente'], font=f)
+        estado = 'quente' if tom == 'quente' else 'atual'
+        self.create_image(px(5), (alt - ic) // 2, anchor='nw', image=img_circulo(self, estado, suave, ic))
+        cor_icone = '#ffffff' if tom == 'quente' else c['destaque_texto']
+        self._icone = self.create_text(px(5) + ic / 2, alt / 2, text=icone, fill=cor_icone,
+                                       font=temas.fonte(8, 'bold'))
+        self.create_text(px(5) + ic + px(8), alt / 2, text=texto, anchor='w', fill=forte, font=f)
         self.texto, self.comando = texto, comando
         self.bind('<Button-1>', lambda e: self.invoke())
         self.bind('<Enter>', lambda e: self.itemconfigure(self._fundo_img, image=self.hover))

@@ -146,6 +146,37 @@ class Plano:
         return self.historia.index(missao) + 1
 
 
+def ordem_de_jogo(missoes):
+    """Missões na ordem em que são jogadas: cada uma depois das que ela exige.
+
+    A lista do jogo não está nessa ordem em alguns mapas (em Layton Lake as 3 primeiras missões
+    ficam no fim). Ordena pelas dependências (inclusive via gatilhos invisíveis); entre missões
+    livres ao mesmo tempo, mantém a ordem do jogo."""
+    import heapq
+    pos = {mid: i for i, mid in enumerate(missoes)}
+    faltam = {mid: sum(1 for d in m.deps if d in missoes) for mid, m in missoes.items()}
+    dependentes = {}
+    for mid, m in missoes.items():
+        for d in m.deps:
+            if d in missoes:
+                dependentes.setdefault(d, []).append(mid)
+    fila = [pos[mid] for mid, n in faltam.items() if n == 0]
+    heapq.heapify(fila)
+    ids = list(missoes)
+    out, vistos = [], set()
+    while fila:
+        mid = ids[heapq.heappop(fila)]
+        out.append(missoes[mid])
+        vistos.add(mid)
+        for dep in dependentes.get(mid, ()):
+            faltam[dep] -= 1
+            if faltam[dep] == 0:
+                heapq.heappush(fila, pos[dep])
+    # ciclo (não deveria existir): o que sobrou vai no fim, na ordem do jogo
+    out += [m for mid, m in missoes.items() if mid not in vistos]
+    return out
+
+
 def planejar(save_obj, chave):
     """Plano de 'voltar missões' para um mapa, ou None se o mapa não tem dados (ou não está no save)."""
     d = dados().get(str(chave))
@@ -162,7 +193,7 @@ def planejar(save_obj, chave):
     for m in missoes.values():
         for dp in m.deps:
             dependentes.setdefault(dp, set()).add(m.id)
-    historia = [m for m in missoes.values() if m.tipo == 'M' and m.visivel]
+    historia = [m for m in ordem_de_jogo(missoes) if m.tipo == 'M' and m.visivel]
     if not historia:
         return None
     andamento = [i for i, m in enumerate(historia) if m.estado == core.EM_ANDAMENTO]
@@ -206,12 +237,37 @@ def problemas(save_obj, plano, n):
     return out
 
 
+def missoes_mudadas(save_obj, chave):
+    """Ids das missões do mapa cujas etapas não batem com as da versão atual do jogo (o modelo):
+    o jogo mudou essas missões numa atualização depois que o save as registrou."""
+    d = dados().get(str(chave))
+    if not d:
+        return []
+    out = []
+    for mid, p in missoes_no_save(save_obj, chave).items():
+        modelo = d['modelos'].get(str(mid))
+        if modelo is None:
+            continue
+        ids_save = [(i, nf) for _, i, nf in arvore(save_obj.raw, p)]
+        ids_modelo = [(modelo[k], modelo[k + 4]) for k in range(0, len(modelo), 5)]
+        if ids_save != ids_modelo:
+            out.append(mid)
+    return out
+
+
 def maximo_seguro(save_obj, plano):
     """Maior n (a partir de 1, sem pular) que pode ser voltado com segurança."""
     n = 0
     while n < plano.maximo and not problemas(save_obj, plano, n + 1):
         n += 1
     return n
+
+
+def motivo_do_limite(save_obj, plano, n):
+    """Por que não dá para voltar n: 'primeira' (missão inicial do mapa, sem modelo zerado, porque o
+    jogo já mexe nela ao entrar) ou 'mudou' (missão mudou numa atualização do jogo)."""
+    erros = problemas(save_obj, plano, n)
+    return 'primeira' if erros and all(m == 'sem_modelo' for _, m in erros) else 'mudou'
 
 
 def minimo_seguro(save_obj, plano):
@@ -277,6 +333,7 @@ def voltar_missoes(save, chave, n, raiz_backups):
     conferir(original, novo_bytes, raw_esperado)
     backup = core.fazer_backup(save, raiz_backups, 'voltar', chaves=(chave,), n=n)
     core._gravar_com_seguranca(save.arquivo, novo_bytes, lambda c: conferir(original, c, raw_esperado))
+    core.registrar_historico(save, raiz_backups, 'voltar', chaves=(chave,), n=n)
     registro.log(f'Voltar missões: {core.nome_do_mapa(chave)}, {n} da história, {len(ids)} missões ao modelo '
                  f'({datetime.datetime.now():%H:%M:%S}).')
     return backup

@@ -248,7 +248,12 @@ def verificar(save, raiz):
     """Confere o que pode atrapalhar a edição deste save."""
     r = Resultado()
     abertos = processos_abertos()
-    if core.jogo_aberto():
+    # a lista de processos já lida serve para ver o jogo (antes eram duas leituras, ~0,5 s)
+    if getattr(core.jogo_aberto, '_real', False) and abertos:
+        jogo = core.jogo_aberto_em(abertos)
+    else:
+        jogo = core.jogo_aberto()
+    if jogo:
         r.itens.append(Item('jogo', 'impede', t('item_jogo')))
     if save is not None:
         usando = quem_usa(arquivos_em(save.pasta))

@@ -1,6 +1,6 @@
 """Log do programa: um arquivo por vez que o programa é aberto.
 
-- Fica em %LOCALAPPDATA%\\ResetMissionsCOTW\\logs (fora de Documentos, para o Acesso
+- Fica em %LOCALAPPDATA%\\MissionRewind\\logs (fora de Documentos, para o Acesso
   Controlado a Pastas e o OneDrive não atrapalharem o próprio log).
 - São guardados os MAXIMO mais recentes; o mais antigo é apagado ao abrir o programa.
 - Dados pessoais são mascarados antes de gravar (a pessoa vai ENVIAR este arquivo):
@@ -15,9 +15,10 @@ import re
 import sys
 import traceback
 
-PASTA = os.path.join(os.environ.get('LOCALAPPDATA', os.path.expanduser('~')), 'ResetMissionsCOTW', 'logs')
+PASTA = os.path.join(os.environ.get('LOCALAPPDATA', os.path.expanduser('~')), 'MissionRewind', 'logs')
 MAXIMO = 5
-PREFIXO = 'ResetMissionsCOTW_'
+PREFIXO = 'MissionRewind_'
+PREFIXOS_ANTIGOS = ('ResetMissionsCOTW_',)   # logs de antes da 1.0: entram na conta e são apagados primeiro
 
 _arquivo = None
 
@@ -63,8 +64,18 @@ def mascarar(texto):
 
 def _logs_existentes(base):
     try:
-        return sorted(os.path.join(base, n) for n in os.listdir(base)
-                      if n.startswith(PREFIXO) and n.endswith('.log'))
+        nomes = [n for n in os.listdir(base)
+                 if n.endswith('.log') and any(n.startswith(p) for p in (PREFIXO,) + PREFIXOS_ANTIGOS)]
+    except OSError:
+        return []
+    # do mais antigo para o mais novo pela data no nome (nomes antigos e novos misturados)
+    def data(n):
+        for p in (PREFIXO,) + PREFIXOS_ANTIGOS:
+            if n.startswith(p):
+                return n[len(p):]
+        return n
+    try:
+        return [os.path.join(base, n) for n in sorted(nomes, key=data)]
     except OSError:
         return []
 
@@ -90,7 +101,7 @@ def iniciar(versao, base=None):
             n += 1
         _arquivo = nome
         with open(_arquivo, 'w', encoding='utf-8') as f:
-            f.write(f'ResetMissionsCOTW {versao}\n')
+            f.write(f'Mission Rewind {versao}\n')
             f.write(f'Aberto em: {agora:%Y-%m-%d %H:%M:%S}\n')
             f.write(f'Windows: {platform.platform()}\n')
             f.write(f'Python: {sys.version.split()[0]}  |  .exe: {getattr(sys, "frozen", False)}\n')

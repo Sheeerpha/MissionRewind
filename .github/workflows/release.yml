@@ -29,30 +29,46 @@ jobs:
         run: python -X utf8 programa/testes.py
 
       - name: Build exe
-        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name ResetMissionsCOTW --icon programa/icone.ico --add-data "programa/icone.ico;." --add-data "programa/mapas;mapas" programa/cotw_app.py
+        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name MissionRewind --icon programa/icone.ico --add-data "programa/icone.ico;." --add-data "programa/mapas;mapas" --add-data "programa/fontes;fontes" programa/cotw_app.py
 
       - name: Package
         shell: pwsh
         run: |
           $versao = if ('${{ github.event_name }}' -eq 'release') { '${{ github.event.release.tag_name }}' } else { 'dev' }
-          $nome = "ResetMissionsCOTW_$versao"
+          $nome = "MissionRewind_$versao"
           New-Item -ItemType Directory $nome | Out-Null
-          Copy-Item dist/ResetMissionsCOTW.exe $nome/
+          Copy-Item dist/MissionRewind.exe $nome/
           Copy-Item 'programa/LEIA-ME (distribuicao).txt' "$nome/LEIA-ME_PRIMEIRO.txt"
           Copy-Item 'programa/README (distribuicao).txt' "$nome/README_FIRST.txt"
           Copy-Item 'programa/LEEME (distribuicao).txt' "$nome/LEEME_PRIMERO.txt"
           Copy-Item LICENSE "$nome/LICENSE.txt"
           Compress-Archive -Path $nome -DestinationPath "$nome.zip"
           "ZIP=$nome.zip" >> $env:GITHUB_ENV
+          "TAG=$versao" >> $env:GITHUB_ENV
+
+      - name: Build installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          $numero = ('${{ env.TAG }}' -replace '^v', '') -replace '-.*$', ''
+          if ($numero -notmatch '^[0-9.]+$') { $numero = '0.0.0' }
+          & $iscc /Q "/DVersao=$numero" "/DTag=${{ env.TAG }}" "/DOrigem=..\dist" "/O$PWD" programa/instalador.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          "INSTALADOR=MissionRewind_Instalador_${{ env.TAG }}.exe" >> $env:GITHUB_ENV
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ResetMissionsCOTW
-          path: ${{ env.ZIP }}
+          name: MissionRewind
+          path: |
+            ${{ env.ZIP }}
+            ${{ env.INSTALADOR }}
 
       - name: Attach zip to the release
         if: github.event_name == 'release'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.event.release.tag_name }}
-          files: ${{ env.ZIP }}
+          files: |
+            ${{ env.ZIP }}
+            ${{ env.INSTALADOR }}

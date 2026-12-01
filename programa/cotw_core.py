@@ -23,7 +23,10 @@ import registro
 from idiomas import t
 
 NOME_ARQUIVO = 'missions_missiondata_adf'
-PASTA_PROGRAMA = '.BKP_ResetMissions_Saves_COTW'  # oculta, dentro de Documentos (o ponto põe no topo)
+PASTA_PROGRAMA = 'BKP_Saves_COTW_Mission_Rewind'  # oculta, dentro de Documentos (desde a 1.0)
+PASTA_ANTIGA_4 = 'BKP_ResetMissions_Saves_COTW'   # testes da 1.0 (antes do nome Mission Rewind)
+PASTA_ANTIGA_3 = '.BKP_ResetMissions_Saves_COTW'  # usada da 0.9.5 à 0.9.9 (com ponto no começo)
+PASTAS_SO_RENOMEAR = (PASTA_ANTIGA_4, PASTA_ANTIGA_3)   # mesma estrutura: só troca o nome
 PASTA_ANTIGA = 'COTW Reset Missoes - Backups'     # usada nas versões 1.0 e 1.1
 PASTA_ANTIGA_2 = 'COTW Reset Missoes'             # usada nas versões 1.2 a 1.5
 BACKUPS_MISSOES = 'Backups_MISSIONS'              # backups do arquivo de missões
@@ -113,7 +116,9 @@ class Tabela:
              self.free_cnt, self.size) = struct.unpack_from('<5H', raw, self.F)
         except struct.error:
             raise ErroSave(t('erro_incompleto'))
-        if self.length == 0 or self.pool == 0:
+        # Save que nunca entrou num mapa: tabela vazia (pool 0, size 0). O jogo grava
+        # assim; não é corrupção, só não há missões ainda.
+        if self.length == 0 or (self.pool == 0 and self.size != 0):
             raise ErroSave(t('erro_tabela', codigo='T1'))
         if (self.idx_off + self.length * 2 > len(raw)
                 or self.chain_off + self.pool * ENTRY > len(raw)):
@@ -261,6 +266,7 @@ class PastaSave:
     plataforma: str      # 'Steam', 'Epic' ou 'Desconhecida'
     steam_cloud: bool
     ultimo_jogo: datetime.datetime = None  # quando o jogo gravou algo nesse save pela última vez
+    origem: str = 'auto'      # 'auto' (achado pelo programa) ou 'manual' (pasta escolhida pela pessoa)
 
     @property
     def arquivo(self):
@@ -368,10 +374,33 @@ def encontrar_saves(documentos=None):
     return sorted(achados, key=lambda s: s.ultimo_jogo or antigo, reverse=True)
 
 
+def procurar_saves_dentro(pasta, profundidade=7, limite_pastas=20000):
+    """Saves dentro de uma pasta escolhida pela pessoa (ex.: 'Avalanche Studios' ou Documentos).
+
+    Ignora 'slots' e as sobras temporárias; para de procurar fundo demais ou em pastas enormes."""
+    achados, vistas = [], 0
+    base = os.path.normpath(pasta)
+    nivel_base = base.count(os.sep)
+    for atual, subpastas, arquivos in os.walk(base):
+        vistas += 1
+        if vistas > limite_pastas:
+            break
+        subpastas[:] = [s for s in subpastas if s.lower() != 'slots' and not s.startswith('$')
+                        and not any(suf in s for suf in ('.restaurando_tmp', '.anterior_tmp'))
+                        and PASTA_PROGRAMA not in s and 'BKP_ResetMissions_Saves_COTW' not in s
+                        and 'COTW Reset Missoes' not in s]
+        if atual.count(os.sep) - nivel_base >= profundidade:
+            subpastas[:] = []
+        if NOME_ARQUIVO in arquivos and os.path.basename(atual).lower() != 'slots':
+            achados.append(descrever_pasta(atual))
+    antigo = datetime.datetime.min
+    return sorted(achados, key=lambda s: s.ultimo_jogo or antigo, reverse=True)
+
+
 # ---------------------------------------------------------------------------
 # Pasta do programa (oculta) e backups
 #
-#   Documentos\.BKP_ResetMissions_Saves_COTW\   (oculta)
+#   Documentos\BKP_Saves_COTW_Mission_Rewind\   (oculta; antes BKP_ResetMissions_Saves_COTW, com ponto até a 0.9.9)
 #     LEIA-ME.txt  (ou README.txt / LEEME.txt, no idioma de quem criou a pasta)
 #     Steam - 76561190000000000\              (número da conta, só de exemplo)
 #       Backups_MISSIONS\                      (até 50; o mais antigo é protegido)
@@ -589,6 +618,8 @@ def titulo_do_backup(tipo, chaves=(), origem=None, n=None):
         if n == 0:
             return t('titulo_recomecar', mapa=nome_do_mapa(chaves[0]))
         return t('titulo_voltar', mapa=nome_do_mapa(chaves[0]), n=n or '?')
+    if tipo == 'avancar' and chaves:
+        return t('titulo_avancar', mapa=nome_do_mapa(chaves[0]), n=n or '?')
     if tipo == 'restauracao' and origem is not None:
         return t('titulo_restauracao', quando=idiomas.data_hora(origem))
     return t('titulo_backup')
@@ -610,7 +641,7 @@ class Backup:
     @property
     def titulo(self):
         """Motivo no idioma atual (backups antigos mostram o texto que foi gravado)."""
-        if self.tipo in ('reset', 'restauracao', 'voltar'):
+        if self.tipo in ('reset', 'restauracao', 'voltar', 'avancar'):
             return titulo_do_backup(self.tipo, self.chaves, self.origem, self.n)
         return self.titulo_salvo
 
@@ -629,10 +660,10 @@ def fazer_backup(save, raiz, tipo, chaves=(), origem=None, manter=(), n=None):
     titulo = titulo_do_backup(tipo, chaves, origem, n)
     nome = _nome_de_pasta_seguro(f'{agora:%Y-%m-%d %H-%M-%S} - {titulo}')
     destino = os.path.join(destino_base, nome)
-    n = 2
+    repetido = 2  # contador de nome repetido (não confundir com o parâmetro n)
     while os.path.exists(destino):
-        destino = os.path.join(destino_base, f'{nome} ({n})')
-        n += 1
+        destino = os.path.join(destino_base, f'{nome} ({repetido})')
+        repetido += 1
     os.makedirs(destino)
     with open(save.arquivo, 'rb') as f:
         original = f.read()
@@ -745,14 +776,49 @@ def _mover_conteudo(origem, destino):
         os.rmdir(origem)
 
 
+def _juntar_pastas(origem, destino):
+    """Junta 'origem' dentro de 'destino', descendo nas subpastas, sem sobrescrever nenhum arquivo.
+
+    Arquivo repetido fica só no destino (o da origem é apagado só se for um texto de instruções,
+    que o programa recria). Pastas que esvaziam são apagadas."""
+    os.makedirs(destino, exist_ok=True)
+    for item in os.listdir(origem):
+        o, d = os.path.join(origem, item), os.path.join(destino, item)
+        if not os.path.exists(d):
+            shutil.move(o, d)
+        elif os.path.isdir(o) and os.path.isdir(d):
+            _juntar_pastas(o, d)
+        elif item in NOMES_LEIA_ME or item in NOMES_INSTRUCOES:
+            tirar_somente_leitura(o)
+            os.remove(o)
+    if not os.listdir(origem):
+        os.rmdir(origem)
+
+
 def migrar_pasta_antiga(raiz, documentos=None):
     """Traz os backups das versões antigas para a pasta atual. Erros são ignorados
     (os backups antigos continuam onde estão e a migração tenta de novo na próxima vez).
 
     v1.0/1.1: Documentos\\COTW Reset Missoes - Backups\\<id>\\<backup>
     v1.2-1.5: Documentos\\COTW Reset Missoes\\<Plataforma - id>\\Backups\\<backup>
-    atual:    Documentos\\.BKP_ResetMissions_Saves_COTW\\<Plataforma - id>\\Backups_MISSIONS\\<backup>"""
+    0.9.5-0.9.9: Documentos\\.BKP_ResetMissions_Saves_COTW\\...   (mesma estrutura, nome com ponto)
+    testes 1.0:  Documentos\\BKP_ResetMissions_Saves_COTW\\...    (mesma estrutura)
+    atual:    Documentos\\BKP_Saves_COTW_Mission_Rewind\\<Plataforma - id>\\Backups_MISSIONS\\<backup>"""
     for doc in (documentos if documentos is not None else pastas_documentos()):
+        for nome_antigo in PASTAS_SO_RENOMEAR:
+            antiga3 = os.path.join(doc, nome_antigo)
+            if not os.path.isdir(antiga3) or os.path.normcase(antiga3) == os.path.normcase(raiz):
+                continue
+            try:
+                if not os.path.exists(raiz):
+                    os.rename(antiga3, raiz)        # caso comum: só troca o nome (continua oculta)
+                    _ocultar(raiz)
+                else:
+                    _juntar_pastas(antiga3, raiz)   # as duas existem: junta sem sobrescrever nada
+                registro.log(f'Pasta de backups renomeada: {antiga3} -> {raiz}')
+            except OSError as e:
+                registro.log_erro('Não consegui renomear a pasta de backups antiga (tento de novo depois)', e)
+
         antiga = os.path.join(doc, PASTA_ANTIGA)
         if os.path.isdir(antiga):
             try:
@@ -919,6 +985,8 @@ def fazer_backup_save_completo(save, raiz, tipo='manual', origem=None, manter=()
     with open(os.path.join(destino, 'info.json'), 'w', encoding='utf-8') as f:
         json.dump(info, f, ensure_ascii=False, indent=2)
     registro.log(f'Backup do save completo criado: {destino} ({len(arquivos)} arquivos)')
+    if tipo == 'manual':
+        registrar_historico(save, raiz, 'backup_save')
     falhas = _renovar_protegido_save(listar_backups_save(save, raiz), manter=manter)
     falhas += _limpar_backups(listar_backups_save(save, raiz), LIMITE_SAVE, manter=manter)
     return BackupSave(destino, agora, tipo, origem, tamanho, len(arquivos), falhas_limpeza=falhas,
@@ -1136,6 +1204,7 @@ def restaurar_save_completo(save, backup, raiz):
     if not _apagar_sem_erro(anterior):
         antes.sobra_nao_apagada = anterior   # fica guardada como backup na próxima vez
     registro.log('Save completo restaurado com sucesso.')
+    registrar_historico(save, raiz, 'restaurar_save', origem=backup.quando)
     return antes
 
 
@@ -1179,6 +1248,7 @@ def resetar_mapas(save, chaves, raiz_backups):
     backup = fazer_backup(save, raiz_backups, 'reset', chaves=chaves)
     _gravar_com_seguranca(save.arquivo, novo_bytes,
                           lambda c: conferir_resultado(original, c, raw_esperado, chaves))
+    registrar_historico(save, raiz_backups, 'reset', chaves=chaves)
     totais = {m.chave: m.total for m in original.mapas()}
     try:
         reg = _ler_registro(save, raiz_backups)
@@ -1243,6 +1313,117 @@ def mapas_para_mostrar(save, raiz_backups):
     return sorted(mapas, key=lambda m: m.chave)
 
 
+# ---------------------------------------------------------------------------
+# Histórico do que o programa fez em cada save (historico.json, junto dos backups)
+#
+# Cada item: {'quando': 'AAAA-MM-DDTHH:MM:SS', 'acao': ..., 'chaves': [...], 'n': ..., 'origem': ...}
+#   acao = 'reset' | 'voltar' | 'restaurar_missoes' | 'backup_save' | 'restaurar_save'
+# Saves mexidos antes da 1.0 não têm o arquivo: na primeira leitura ele é montado com os
+# backups que ainda existem (cada mudança sempre fez um backup antes).
+# ---------------------------------------------------------------------------
+
+LIMITE_HISTORICO = 500
+
+
+def _arquivo_historico(save, raiz):
+    return os.path.join(pasta_do_save_no_programa(save, raiz), 'historico.json')
+
+
+def _historico_dos_backups(save, raiz):
+    itens = []
+    acoes = {'reset': 'reset', 'voltar': 'voltar', 'avancar': 'avancar', 'restauracao': 'restaurar_missoes'}
+    try:
+        for b in listar_backups(save, raiz):
+            if b.tipo in acoes:
+                itens.append({'quando': b.quando.isoformat(timespec='seconds'), 'acao': acoes[b.tipo],
+                              'chaves': list(b.chaves), 'n': b.n,
+                              'origem': b.origem.isoformat(timespec='seconds') if b.origem else None})
+        for b in listar_backups_save(save, raiz):
+            if b.tipo == 'manual':
+                itens.append({'quando': b.quando.isoformat(timespec='seconds'), 'acao': 'backup_save'})
+            elif b.tipo == 'antes_restaurar':
+                itens.append({'quando': b.quando.isoformat(timespec='seconds'), 'acao': 'restaurar_save',
+                              'origem': b.origem.isoformat(timespec='seconds') if b.origem else None})
+    except OSError:
+        pass
+    itens.sort(key=lambda i: i['quando'])
+    return itens
+
+
+def _tem_coisa_antiga(itens, minutos=10):
+    """Há algo feito antes desta versão (mais de alguns minutos atrás)? Só então vale o aviso
+    de que o histórico foi montado pelos backups."""
+    limite = (datetime.datetime.now() - datetime.timedelta(minutes=minutos)).isoformat(timespec='seconds')
+    return any(i.get('quando', '') < limite for i in itens)
+
+
+def ler_historico(save, raiz):
+    """Lista do histórico, do mais novo para o mais antigo. Devolve (itens, montado_dos_backups)."""
+    try:
+        with open(_arquivo_historico(save, raiz), encoding='utf-8') as f:
+            dados = json.load(f)
+        itens = [i for i in dados.get('itens', []) if isinstance(i, dict) and i.get('acao') and i.get('quando')]
+        return list(reversed(itens)), bool(dados.get('dos_backups'))
+    except (OSError, ValueError, AttributeError):
+        itens = _historico_dos_backups(save, raiz)
+        return list(reversed(itens)), _tem_coisa_antiga(itens)
+
+
+def registrar_historico(save, raiz, acao, chaves=(), n=None, origem=None):
+    """Anota uma mudança feita no save. Nunca atrapalha a operação: um erro aqui só vai para o log."""
+    try:
+        caminho = _arquivo_historico(save, raiz)
+        try:
+            with open(caminho, encoding='utf-8') as f:
+                dados = json.load(f)
+            if not isinstance(dados.get('itens'), list):
+                raise ValueError
+        except (OSError, ValueError, AttributeError):
+            antigos = _historico_dos_backups(save, raiz)
+            dados = {'itens': antigos, 'dos_backups': _tem_coisa_antiga(antigos)}
+        item = {'quando': datetime.datetime.now().isoformat(timespec='seconds'), 'acao': acao,
+                'chaves': [int(k) for k in chaves], 'n': n,
+                'origem': origem.isoformat(timespec='seconds') if origem else None}
+        # o backup de antes já pode ter entrado (montado agora dos backups): não repete
+        if not any(i.get('acao') == acao and i.get('quando', '')[:16] == item['quando'][:16]
+                   and i.get('chaves', []) == item['chaves'] for i in dados['itens'][-3:]):
+            dados['itens'].append(item)
+        dados['itens'] = dados['itens'][-LIMITE_HISTORICO:]
+        os.makedirs(os.path.dirname(caminho), exist_ok=True)
+        with open(caminho, 'w', encoding='utf-8') as f:
+            json.dump(dados, f, ensure_ascii=False, indent=1)
+    except Exception as e:
+        registro.log_erro('Não foi possível anotar o histórico', e)
+
+
+def texto_do_historico(item):
+    """Frase do item do histórico, no idioma atual."""
+    acao = item.get('acao')
+    chaves = [int(k) for k in item.get('chaves') or ()]
+    nomes = ', '.join(nome_do_mapa(k) for k in chaves)
+    origem = None
+    if item.get('origem'):
+        try:
+            origem = idiomas.data_hora(datetime.datetime.fromisoformat(item['origem']))
+        except ValueError:
+            pass
+    if acao == 'reset':
+        return t('hist_reset', n=len(chaves), mapas=nomes)
+    if acao == 'voltar':
+        n = item.get('n')
+        mapa = nome_do_mapa(chaves[0]) if chaves else '?'
+        return t('hist_recomecar', mapa=mapa) if n == 0 else t('hist_voltar', n=n if n is not None else '?', mapa=mapa)
+    if acao == 'avancar':
+        return t('hist_avancar', n=item.get('n') or '?', mapa=nome_do_mapa(chaves[0]) if chaves else '?')
+    if acao == 'restaurar_missoes':
+        return t('hist_restaurar_missoes', quando=origem or '?')
+    if acao == 'backup_save':
+        return t('hist_backup_save')
+    if acao == 'restaurar_save':
+        return t('hist_restaurar_save', quando=origem or '?')
+    return acao
+
+
 def restaurar_backup(save, backup, raiz_backups):
     """Devolve o arquivo do backup. Antes, guarda o arquivo atual num backup novo."""
     if jogo_aberto():
@@ -1260,6 +1441,7 @@ def restaurar_backup(save, backup, raiz_backups):
             raise ErroSave(t('erro_conferencia', codigo='R1'))
         Save(c)
     _gravar_com_seguranca(save.arquivo, conteudo, conferir)
+    registrar_historico(save, raiz_backups, 'restaurar_missoes', origem=backup.quando)
     return novo_backup
 
 
@@ -1324,3 +1506,11 @@ def jogo_aberto():
         if nome in PROCESSOS_DO_JOGO or nome.startswith('thehuntercotw'):
             return True
     return False
+
+
+jogo_aberto._real = True     # (os testes trocam esta função; a de verdade tem esta marca)
+
+
+def jogo_aberto_em(abertos):
+    """O jogo está na lista de processos já lida ({nome em minúsculas: pids})?"""
+    return any(n in PROCESSOS_DO_JOGO or n.startswith('thehuntercotw') for n in abertos)
