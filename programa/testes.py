@@ -3995,6 +3995,7 @@ def passo_do_save_aceita_clique_em_qualquer_parte():
         app, pilha = _app_de_teste(tmp, save)
         with pilha:
             app.deiconify()
+            app.avisos_aceitos = True          # a Steam aberta no PC deixaria o passo 1 com aviso
             app.confirmar_save()
             app.update()
             passo = app.cartoes[1]
@@ -4022,7 +4023,9 @@ def faixa_nao_pisca_ao_marcar_varios_mapas():
             app.update()
             chaves = [k for k in app.mapas][:3]
             app.lista.selection_set([str(chaves[0])])
-            app.update()
+            for _ in range(15):          # tela pequena: a faixa pode mudar de altura e se redesenhar (60 ms)
+                app.update()
+                time.sleep(0.015)
             foto = app.banner.imagem
             for n in (2, 3):
                 visivel_antes = app._banner_visivel

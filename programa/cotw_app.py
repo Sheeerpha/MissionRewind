@@ -1764,6 +1764,31 @@ class App(tk.Tk):
         self.area_modo = comp.AreaRolavel(self.conteudo, largura=None, fundo=sup, margem=0)
         self.area_modo.pack(fill='both', expand=True, pady=(px(4), 0))
         self.corpo_modo = self.area_modo.dentro
+        painel.bind('<Configure>', lambda e: self._ajustar_altura_do_banner(), add='+')
+
+    ALTURA_BANNER = 150         # px na tela normal
+    ALTURA_BANNER_MINIMA = 64
+
+    def _ajustar_altura_do_banner(self):
+        """Tela baixa (notebook de 768 px, passo aberto em cima): a faixa do mapa encolhe para que
+        "Resetar tudo / Voltar missões da história" nunca suma do painel."""
+        try:
+            total = self.painel.winfo_height()
+            if total < 10:
+                return
+            precisa = (self.acao.winfo_reqheight() + self.cartoes_modo.winfo_reqheight()
+                       + self.link_qual.master.winfo_reqheight() + px(40))       # margens + um pouco da área
+            altura = min(px(self.ALTURA_BANNER), total - precisa)
+            if altura < px(self.ALTURA_BANNER_MINIMA):          # nem a faixa baixinha cabe: some
+                if self.banner.winfo_manager():
+                    self.banner.pack_forget()
+                return
+            if not self.banner.winfo_manager():
+                self.banner.pack(fill='x', before=self.acao)
+            if int(self.banner.cget('height')) != altura:
+                self.banner.configure(height=altura)
+        except tk.TclError:
+            pass
 
     def _montar_desfazer(self):
         fundo = temas.cor('fundo')
@@ -4272,7 +4297,10 @@ class Janela(tk.Toplevel):
         self.resizable(redimensionar, redimensionar)
         temas.preparar_janela(self)
         self.transient(parent or app)
-        self._grab_anterior = self.grab_current()
+        try:
+            self._grab_anterior = self.grab_current()
+        except KeyError:            # a janela que segurava o clique está acabando de fechar
+            self._grab_anterior = None
         _modal(self)
         pai = parent or app
         # Aparece quando a montagem acaba. A abertura é cancelada se a janela fechar antes.
@@ -5520,7 +5548,8 @@ class JanelaAviso(Janela):
         if getattr(self, 'foco', None) is not None:
             self.foco.fechar()
         super().destroy()
-        self.escuro.fechar()
+        if getattr(self, 'escuro', None) is not None:
+            self.escuro.fechar()
 
     def fechar(self):
         idiomas.salvar_config(aviso_visto=VERSAO)
@@ -5844,7 +5873,8 @@ class JanelaIntro(Janela):
 
     def destroy(self):
         super().destroy()
-        self.escuro.fechar()
+        if getattr(self, 'escuro', None) is not None:
+            self.escuro.fechar()
 
 
 class JanelaModos(JanelaIntro):
@@ -7219,7 +7249,7 @@ class Balao:
             jan.destroy()
             JanelaRecado(app, fala)
             return
-        larg = min(aw, max(esquerda + (x1 - x0) + direita, app.subtitulo.winfo_rootx()
+        larg = min(aw - 2 * espesso, max(esquerda + (x1 - x0) + direita, app.subtitulo.winfo_rootx()     # a borda fica por fora
                            + app.subtitulo.winfo_reqwidth() - cab.winfo_rootx() + px(16)))
         cv.config(width=larg, height=alt)
         cv.coords(item, esquerda, (alt - (y1 - y0)) / 2)

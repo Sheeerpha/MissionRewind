@@ -53,6 +53,7 @@ jobs:
       - name: Run tests (synthetic saves)
         env:
           COTW_TESTES_SINTETICOS: '1'
+          COTW_TESTES_DETALHES: '1'
         run: python -X utf8 programa/testes.py
 
       - name: Write executable details (name, author, version)
