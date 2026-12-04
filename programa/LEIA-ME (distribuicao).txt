@@ -1,8 +1,8 @@
-﻿==========================================================================
-  Mission Rewind  -  versão 1.0
+==========================================================================
+  Mission Rewind  -  versão 1.1.0
   Resetar e voltar missões por mapa  -  theHunter: Call of the Wild
   (antes se chamava "ResetMissionsCOTW")
-  Feito por Sheeerpha  -  gratuito e de código aberto
+  Feito por Sheeerpha (Sherpa)  -  gratuito e de código aberto
 ==========================================================================
 
   English: README_FIRST.txt   |   Español: LEEME_PRIMERO.txt
@@ -11,11 +11,13 @@
 RESUMO EM 30 SEGUNDOS
 ---------------------
   No jogo, resetar as missões apaga as de TODOS os mapas de uma vez.
-  O Mission Rewind mexe só no mapa que VOCÊ escolher, de dois jeitos:
+  Delicado, né? Eu, o Mission Rewind, mexo só no mapa que VOCÊ escolher,
+  de dois jeitos:
 
     * RESETAR TUDO: zera todas as missões do mapa (como personagem novo).
-    * VOLTAR MISSÕES: volta só algumas missões da história e você refaz
-      a partir dali (ótimo para uma missão que travou ou bugou).
+    * VOLTAR MISSÕES DA HISTÓRIA: volta só algumas missões da história
+      e você refaz a partir dali (ótimo para aquela missão que travou,
+      bugou ou fez birra).
 
   O que NÃO muda: os outros mapas, nível, XP, dinheiro, habilidades,
   armas, animais, troféus e todo o resto do save.
@@ -23,47 +25,54 @@ RESUMO EM 30 SEGUNDOS
   Em resumo:
     1. Instale (ou extraia o .zip)
     2. Feche o jogo
-    3. Abra o Mission Rewind
+    3. Me abra
     4. Siga a faixa de passos do topo, da esquerda para a direita
     5. Escolha o mapa e o que fazer, e clique no botão grande
-    6. Abra o jogo pela mesma plataforma do save (Steam ou Epic)
+    6. Abra o jogo pela mesma plataforma do save (Steam, Epic ou
+       Microsoft Store)
 
-  O programa não é oficial e pode ter falhas. Por isso ele faz backup
-  antes de tudo e deixa você desfazer.
+  Não sou oficial e posso ter falhas (puxei ao pai). Por isso faço backup
+  antes de tudo e deixo você desfazer. 🛟
 
 
 ==========================================================================
  PARTE 1 - BAIXAR E ABRIR
 ==========================================================================
 
-O programa vem em DUAS VERSÕES. As duas são o MESMO programa, com as
-mesmas funções: escolha a que achar mais fácil.
+Eu venho em DUAS VERSÕES. As duas sou EU, com as mesmas funções e as
+mesmas piadas: escolha a que achar mais fácil.
 
 Onde baixar: https://github.com/Sheeerpha/MissionRewind/releases/latest
 Na página, desça até "Assets" e clique no arquivo que quiser.
 
   +-----------------------+------------------------------------------+
-  | INSTALADOR            | MissionRewind_Instalador_v1.0.0.exe      |
-  | (recomendado)         | Instala no PC, cria atalho no menu       |
-  |                       | Iniciar e na Área de Trabalho.           |
+  | INSTALADOR            | MissionRewind_Instalador_v1.1.0.exe      |
+  | (recomendado)         | Instala no PC e cria atalho na Área de   |
+  |                       | Trabalho (e no menu Iniciar, se quiser). |
   +-----------------------+------------------------------------------+
-  | PORTÁTIL (.zip)       | MissionRewind_v1.0.0.zip                 |
+  | PORTÁTIL (.zip)       | MissionRewind_v1.1.0.zip                 |
   |                       | Não instala nada: é só extrair e abrir.  |
   |                       | Bom para quem não gosta de instalar.     |
   +-----------------------+------------------------------------------+
 
 [A] VERSÃO INSTALADOR
-    1. Dê dois cliques em MissionRewind_Instalador_v1.0.0.exe.
+    1. Dê dois cliques em MissionRewind_Instalador_v1.1.0.exe.
     2. Se aparecer a tela azul do Windows, veja o item [C] abaixo.
     3. Escolha o idioma e clique em "Avançar" até "Instalar".
        - Não pede senha de administrador: instala só para o seu usuário,
          em %LOCALAPPDATA%\Programs\MissionRewind.
-       - O atalho na Área de Trabalho já vem marcado (pode desmarcar).
+       - O instalador tem o mesmo visual que eu (claro ou escuro, igual
+         ao Windows).
+       - O atalho na Área de Trabalho já vem marcado; o do menu Iniciar
+         vem desmarcado (marque se quiser). Quem já me tinha instalado
+         fica com os atalhos que já tem.
+       - Instalado, eu abro mais rápido que a versão portátil.
     4. No fim, deixe marcado "Executar Mission Rewind" e clique em
-       "Concluir". Depois, abra pelo menu Iniciar ou pelo atalho.
+       "Concluir". Depois, abra pelo atalho (ou pelo menu Iniciar).
 
-    Rodou o instalador com o programa já instalado? Ele pergunta o que
-    fazer: Atualizar, Reparar (instalar de novo) ou Desinstalar.
+    Rodou o instalador e eu já estava instalado? Ele pergunta o que
+    fazer comigo: Atualizar, Reparar (instalar de novo) ou Desinstalar
+    (sem mágoas).
 
     Para DESINSTALAR: Configurações do Windows > Aplicativos > Mission
     Rewind > Desinstalar (ou rode o instalador de novo > Desinstalar).
@@ -73,22 +82,23 @@ Na página, desça até "Assets" e clique no arquivo que quiser.
     1. Clique com o botão direito no arquivo .zip e escolha
        "Extrair tudo...".
     2. Abra a pasta extraída e dê dois cliques em MissionRewind.exe.
-       Use sempre o programa de dentro da pasta extraída, nunca de dentro
-       do .zip.
+       Me abra sempre de dentro da pasta extraída, nunca de dentro do
+       .zip (é apertado lá).
     3. Deixe a pasta num lugar fixo (por exemplo, na Área de Trabalho ou em
        Documentos). Se mudar a pasta de lugar, o Windows Defender pode
        pedir para liberar de novo (veja a PARTE 4).
 
-    Para TIRAR: é só apagar a pasta. Seus saves e backups continuam.
+    Para me TIRAR: é só apagar a pasta. Seus saves e backups continuam.
 
 [C] A TELA AZUL "O WINDOWS PROTEGEU O COMPUTADOR"
     Na primeira vez (nas duas versões), o Windows provavelmente vai
-    mostrar essa tela azul.
+    mostrar essa tela azul. Calma, não é AQUELA tela azul. 😅
 
     É NORMAL. Ela aparece para todo programa sem "assinatura digital" (um
     certificado pago, renovado todo ano, que empresas grandes compram).
-    Este programa é gratuito e feito por um jogador, então não tem essa
-    assinatura. O aviso é só uma precaução: não quer dizer que tem vírus.
+    Sou gratuito e feito por um jogador (que gasta tudo em munição), então
+    não tenho essa assinatura. O aviso é só uma precaução: não quer dizer
+    que tenho vírus.
 
     Para passar:
       a) Clique em "Mais informações" (o texto pequeno embaixo da mensagem).
@@ -96,34 +106,31 @@ Na página, desça até "Assets" e clique no arquivo que quiser.
       Pronto. Normalmente isso só acontece na primeira vez.
 
     Quer conferir antes? O código é aberto e qualquer pessoa pode ver o que
-    o programa faz: https://github.com/Sheeerpha/MissionRewind
+    eu faço: https://github.com/Sheeerpha/MissionRewind
     Os arquivos da página "Releases" são gerados pelo próprio GitHub a
     partir desse código. Baixe sempre da página oficial.
 
-[D] ATUALIZAÇÕES (as duas versões se atualizam sozinhas)
-    Toda vez que abre, o programa confere se saiu uma versão nova. Se saiu,
-    aparece a janela "Versão nova" com o que mudou:
-      * "Atualizar agora": ele baixa a versão nova (só do GitHub do
-        projeto), confere o arquivo, troca no mesmo lugar e abre de novo.
-      * "Manter esta versão": continua como está. Uma faixa verde no topo
-        lembra que há versão nova ("Ver e atualizar").
-    Seus saves, backups e configurações não mudam ao atualizar.
-
+[D] ATUALIZAÇÕES
+    Eu aviso quando há uma versão nova minha. Na edição instalada, Atualizar
+    agora baixa e confere o instalador, que pede sua confirmação e atualiza
+    na pasta atual. Ao terminar, me abra pelo atalho. Na edição portátil,
+    Ver versão no GitHub abre a página da versão. Se você vem da 1.0, baixe
+    e abra o novo instalador pelo GitHub para fazer a primeira atualização.
 
 ==========================================================================
- PARTE 2 - USANDO O PROGRAMA
+ PARTE 2 - COMO ME USAR
 ==========================================================================
 
 AO ABRIR
-    Aparece o aviso "Antes de começar" (o que o programa faz e não faz).
-    Na primeira vez ele também:
-      * deixa você escolher o tema CLARO ou ESCURO;
-      * oferece "Fazer backup de todos": uma cópia completa de todos os
+    Aparece o aviso "Antes de começar" (o que eu faço e não faço).
+    Na primeira vez eu também:
+      * deixo você escolher o tema CLARO ou ESCURO;
+      * ofereço "Fazer backup de todos": uma cópia completa de todos os
         saves do PC, antes de qualquer coisa (recomendado);
-      * mostra o tutorial "Como usar". Ele volta a qualquer hora pelo botão
+      * mostro o tutorial "Como usar". Ele volta a qualquer hora pelo botão
         verde "Como usar", no topo.
 
-COMO A JANELA É
+COMO É A MINHA CARA
     * TOPO: "Como usar", "Configurações" (idioma, tema, acessibilidade e
       mais) e "Sobre".
     * FAIXA DE PASSOS (logo abaixo): Verificação > Seu save > Backup
@@ -133,38 +140,41 @@ COMO A JANELA É
     * DIREITA: o painel do mapa, com a foto e o brasão do mapa no topo.
     * EMBAIXO: o quadro "Precisa desfazer?" (sempre liberado) e o rodapé.
 
-    Uma moldura verde que "pulsa" mostra onde clicar agora.
+    Uma moldura verde que "pulsa" mostra onde clicar agora. É o meu jeito
+    educado de apontar com o dedo. 👉
 
 PASSO 1 - VERIFICAÇÃO
-    O programa confere se o jogo, o Steam ou outro programa está usando os
-    arquivos do save.
+    Eu farejo se o jogo, o Steam ou outro programa está usando os arquivos
+    do save. 🐾
     * Algo que IMPEDE (ex.: jogo aberto): clique em "Ver detalhes", resolva
       (os botões ajudam) e depois em "Verificar de novo".
     * Só um AVISO (ex.: Steam aberto): leia em "Ver detalhes" e clique em
       "Li o aviso e quero continuar".
 
 PASSO 2 - SEU SAVE
-    O programa encontra o seu save sozinho (Steam ou Epic) e mostra o
-    NÍVEL, o XP, o DINHEIRO e as missões do personagem, para você ter
+    Eu encontro o seu save sozinho (Steam, Epic ou Microsoft Store) e
+    mostro o NÍVEL, o XP, o DINHEIRO e as missões do personagem, para você ter
     certeza de que é o seu. O selo "MAIS RECENTE" marca o save jogado por
     último. Se estiver certo, clique em "Sim, é este save".
     * Tem mais de um save? Clique em "⇄ Trocar save": aparece um cartão
       para cada save, com conta, data e nível. Clique em "Usar este".
-    * Ele não achou o save? Clique em "Escolher pasta" e escolha a pasta
-      "Avalanche Studios", que fica dentro de Documentos. O programa
-      procura o save lá dentro e lembra dessa pasta nas próximas vezes.
+    * Não achei o save? Acontece. Clique em "Escolher pasta" e escolha a pasta
+      "Avalanche Studios", que fica dentro de Documentos. Eu
+      procuro o save lá dentro e lembro dessa pasta nas próximas vezes.
+    * Microsoft Store: ainda estou em teste nessa versão do jogo. Antes da
+      primeira mudança, eu mostro um aviso e peço um backup completo.
 
 PASSO 3 - BACKUP COMPLETO (obrigatório)
-    Se ainda não tem nenhum, clique em "Fazer backup do save completo": ele
-    guarda uma cópia de TODOS os arquivos do save. Você pode dar um nome
+    Se ainda não tem nenhum, clique em "Fazer backup do save completo": eu
+    guardo uma cópia de TODOS os arquivos do save. Você pode dar um nome
     (ex.: "antes do DLC").
     Se o último backup tiver mais de 2 dias, o passo fica amarelo e sugere
     fazer um novo. Dá para seguir com o antigo em "Continuar com o de X
     dias".
 
-ESCOLHA O QUE FAZER: "RESETAR TUDO" OU "VOLTAR MISSÕES"
+ESCOLHA O QUE FAZER: "RESETAR TUDO" OU "VOLTAR MISSÕES DA HISTÓRIA"
     No painel da direita há dois botões lado a lado. Na dúvida, clique em
-    "Qual escolher? Veja a diferença" (tutorial com desenhos).
+    "Qual escolher? Eu explico" (tutorial com desenhos).
 
 ESCOLHA O MAPA (quadro MAPAS, à esquerda)
     Cada mapa mostra quanto da história você já fez (ex.: "História 5/8").
@@ -173,6 +183,10 @@ ESCOLHA O MAPA (quadro MAPAS, à esquerda)
       entrar nele).
     * ⚠ = uma atualização do jogo mudou missões desse mapa depois que você
       as jogou (veja a PARTE 4).
+    * "EM BREVE" (no fim da lista) = mapa novo que ainda vai chegar ao jogo,
+      como o Goodnight Ranch. Dá para ver a foto e o brasão. Quando ele
+      sair, dá para resetar e restaurar as missões dele; "Voltar missões
+      da história" vem numa atualização logo depois.
 
     RESETAR TUDO
       Zera TODAS as missões do mapa (história e secundárias), como num
@@ -180,33 +194,33 @@ ESCOLHA O MAPA (quadro MAPAS, à esquerda)
       faixa de cima mostra os brasões de todos os marcados.
       Clique no botão verde "Resetar N mapas" e confirme.
 
-    VOLTAR MISSÕES (da história)
+    VOLTAR MISSÕES DA HISTÓRIA
       Clique num mapa. No topo aparece "Você está em:" com o NOME da missão
       da história em que você está.
       Escolha quantas missões voltar na LINHA DO TEMPO: clique ou arraste,
-      use os botões − e +, as setas do teclado ou a rodinha do mouse. O
-      programa mostra o NOME da missão em que você vai recomeçar e a lista
+      use os botões − e +, as setas do teclado ou a rodinha do mouse. Eu
+      mostro o NOME da missão em que você vai recomeçar e a lista
       "O que volta".
       * 0 = recomeça só a missão em que você está, do começo (para uma
         missão travada).
       * Secundárias LIGADAS às missões que voltam voltam junto (os nomes
         aparecem antes). As outras secundárias não mudam.
       * Ao refazer as missões, o jogo pode dar XP e dinheiro de novo.
-      Clique no botão laranja "Voltar N missões em ..." e confirme.
+      Clique no botão laranja "Recomeçar em (nome da missão)" e confirme.
 
       Os nomes das missões vêm do jogo instalado no seu PC (nada do jogo vai
-      dentro do programa). Se o jogo não for encontrado, aparece "Missão 5
+      dentro de mim). Se o jogo não for encontrado, aparece "Missão 5
       da história" e você pode usar "Escolher a pasta do jogo".
 
-    Antes de mudar qualquer coisa, o programa faz sozinho um backup das
-    missões. Os outros mapas nunca mudam.
+    Antes de mudar qualquer coisa, eu faço um backup das missões por conta
+    própria, sem ninguém pedir. Os outros mapas nunca mudam.
 
 DEPOIS (a tela "Pronto!" lembra você)
-    1. Abra o jogo pela MESMA plataforma do save. O programa sempre diz
+    1. Abra o jogo pela MESMA plataforma do save. Eu sempre digo
        qual: "Depois, abra o jogo pela STEAM" (ou EPIC).
     2. Se o Steam Cloud ou a Epic Cloud perguntar qual versão usar,
        escolha a LOCAL (a deste computador).
-       (Se escolher a da nuvem, a mudança é desfeita.)
+       (Se escolher a da nuvem, a mudança é desfeita e eu fico triste.)
     3. Entre no mapa: as missões já estarão prontas para você refazer.
 
 
@@ -219,62 +233,72 @@ link "Como funciona?" abre um tutorial com desenhos.
 
   * "Restaurar missões"  ->  volta SÓ as missões.
     1. Clique em "Restaurar missões".
-    2. Escolha o backup na lista (o mais recente fica logo abaixo do 🔒).
+       Escolha "Todas as reservas" ou "Uma reserva" (e qual).
+       Dá para restaurar uma reserva só MESMO DEPOIS de ter jogado nela:
+       as outras reservas continuam como estão.
+    2. Escolha o backup na lista (o mais recente é o primeiro).
     3. Confira na tabela de baixo: as linhas AMARELAS são as que vão mudar.
-    4. Clique em "Restaurar este backup" e confirme.
+    4. Clique em "Restaurar todas as reservas" (ou "Restaurar" + o nome do
+       mapa) e confirme.
 
   * "Restaurar save completo"  ->  volta o save INTEIRO.
     Escolha um backup completo (o nome que você deu aparece na lista).
     Atenção: tudo o que você jogou depois daquele backup é perdido.
     (O save atual é guardado antes, por segurança.)
 
-  * "Histórico": a lista de tudo o que o programa fez neste save
+  * "Histórico": a lista de tudo o que eu fiz neste save
     (resets, missões voltadas, backups e restaurações), por dia.
 
   * "Pasta de backups": abre a pasta onde ficam as cópias. Dentro de
-    Backups_SAVE há um arquivo explicando como restaurar à mão.
+    Backups_FULL há um arquivo explicando como restaurar à mão.
 
 O SEU BACKUP ORIGINAL 🔒 (SEMPRE GUARDADO)
-    Na primeira vez que você usa o programa, ele guarda as suas missões
-    como estavam. Esse backup original fica PARA SEMPRE.
-    Para voltar tudo como era antes de usar o programa:
-      "Restaurar missões" -> escolha a linha verde "🔒 Backup original",
-      sempre no topo da lista -> "Restaurar este backup" -> confirme.
+    Na primeira vez que você me usa, eu guardo as suas missões como
+    estavam. Esse backup original fica PARA SEMPRE.
+    Para voltar tudo como era antes de me conhecer:
+      "Restaurar missões" -> escolha a linha verde marcada "Original",
+      no fim da lista -> "Restaurar todas as reservas" -> confirme.
 
 Onde ficam os backups:
-    Documentos\BKP_Saves_COTW_Mission_Rewind  (pasta oculta)
-    -> Backups_MISSIONS : até 50 backups das missões. Passando disso, o
-       mais antigo sai sozinho, MENOS o backup original 🔒.
-    -> Backups_SAVE     : até 5 backups do save completo. O mais antigo
-       fica protegido por até 2 dias; depois disso, a proteção passa para
-       o próximo. O backup mais recente nunca é apagado.
+    Documentos\BKP_Saves_COTW_Mission_Rewind\<plataforma>\<id do save>
+    Backups_MISSIONS guarda até 100 cópias em Single_Reserve e Multi_Reserve.
+    Backups_FULL guarda até 5 cópias completas. O backup protegido aparece
+    no fim da lista. A tela de boas-vindas oferece renovar essa proteção
+    se o jogo voltar a gravar no save após dois dias.
+
+BOTÃO DE EMERGÊNCIA 🛟 (CÓPIA AUTOMÁTICA DO SAVE INTEIRO)
+    Na primeira vez que você me abre, e a cada versão nova minha, eu
+    guardo uma cópia do save INTEIRO sozinho, sem perguntar (guardo até 20).
+    Se um dia tudo der errado, clique em "Configurações" (⚙) ->
+    "🛟 Botão de Emergência", escolha a cópia e segure o botão para
+    devolver o save como estava.
 
 
 ==========================================================================
  PARTE 4 - SE APARECER ALGUM AVISO
 ==========================================================================
 
-"O Windows está impedindo o programa de salvar arquivos"
+Quando o Windows não me deixa salvar arquivos
     Acontece quando a proteção "Acesso Controlado a Pastas" do Windows
     Defender está ligada (ela protege a pasta Documentos, onde fica o
-    save). Clique em "Como liberar (passo a passo)": o programa mostra 6
-    passos com desenhos e um botão para copiar o caminho dele. Leva cerca
+    save). Clique em "Como liberar (passo a passo)": eu mostro 6
+    passos com desenhos e um botão para copiar o meu caminho. Leva cerca
     de 1 minuto e só precisa ser feito uma vez.
-    Atenção: se você mudar o programa de pasta, é preciso liberar de novo.
+    Atenção: se você me mudar de pasta, é preciso liberar de novo.
 
 Passo 1 com "Algo impede" ou "N aviso(s)"
     Algo está usando os arquivos do save (o jogo, o Steam, o OneDrive...).
     Clique em "Ver detalhes". A janela mostra o que é e oferece botões como
-    "Fechar Steam" ou "Corrigir". O programa NUNCA fecha nada sozinho nem à
+    "Fechar Steam" ou "Corrigir". Eu NUNCA fecho nada sozinho nem à
     força: só quando você clica. O jogo você fecha pelo menu do próprio
     jogo. Essa verificação acontece só no seu computador.
 
-"Não encontrei o save sozinho"
+"Não achei o save sozinho. Me dá uma pista? 🐾"
     Use "Escolher pasta" no passo 2 (veja a PARTE 2).
 
-"O jogo mudou as missões deste mapa" (⚠ na lista de mapas)
+"O jogo mudou as missões deste mapa (e nem me avisou)" (⚠ na lista)
     Uma atualização do jogo acrescentou etapas a missões que você já tinha
-    feito. Por segurança, o programa não volta essas missões. Se quiser
+    feito. Por segurança, eu não volto essas missões. Se quiser
     recomeçar o mapa, use "Resetar tudo" nele: o jogo cria as missões de
     novo, já na versão nova.
 
@@ -287,31 +311,36 @@ O jogo perguntou qual versão do save usar (nuvem)
 ==========================================================================
 
 Clique em "Configurações" (⚙), no topo da janela:
-  * Idioma: português, inglês ou espanhol (na primeira vez, o programa
-    abre no idioma do Windows).
+  * Idioma: português, inglês ou espanhol (na primeira vez, eu
+    abro no idioma do Windows).
   * Tema: claro ou escuro.
   * Aparência: "Padrão" ou "Minimalista" (branco, cinza e letra fina).
   * Acessibilidade:
-      - Tamanho do texto: 100%, 125% ou 150%.
+      - Tamanho do texto: 100%, 115%, 125% ou 150%.
       - Daltonismo: Protan (vermelho), Deutan (verde), Tritan (azul) ou
-        Acromatopsia (cinza). As cores do programa mudam para ficar fáceis
+        Acromatopsia (cinza). As minhas cores mudam para ficar fáceis
         de separar. Os avisos sempre têm ícone e texto, nunca só a cor.
       - Alto contraste, Reduzir animações e Fonte simples (a do Windows).
-  * Zoeira: liga ou desliga as mensagens engraçadas (desligada, ficam só
-    as que explicam).
-  * Limpar cache: apaga só o que o programa guarda para ir mais rápido e
-    abre de novo, como na primeira vez. Não apaga saves, backups nem as
-    suas preferências.
+  * Zoeira: liga ou desliga as minhas mensagens engraçadas (desligada, ficam
+    só as que explicam, e eu sofro calado).
+  * Botão de Emergência: as cópias automáticas do save inteiro (veja a
+    PARTE 3).
+  * Limpar cache: três escolhas (rápida, escolher o que apagar ou voltar
+    tudo ao padrão). Eu explico cada uma antes e me abro de novo no fim.
+    Saves nunca são apagados; backups, só se você pedir e digitar a
+    palavra de confirmação.
   * Abrir os logs / Abrir a pasta de backups.
 
 Outras dicas:
-  * O programa abre uma janela só: se você clicar de novo no atalho, ele
-    traz a janela que já está aberta.
-  * As fotos dos mapas são de autoria do Sheeerpha (tiradas no jogo).
+  * Eu abro uma janela só: se você clicar de novo no atalho, trago a que
+    já está aberta. Um de mim basta.
+  * Eu lembro onde você deixou a minha janela (e em qual monitor).
+  * As fotos dos mapas são de autoria do Sheeerpha (Sherpa) (tiradas no jogo).
     Os brasões dos mapas são © Expansive Worlds / Avalanche Studios.
-  * Funciona no Windows 10 e 11.
-  * Testado na versão Steam. A versão Epic também é encontrada e deve
-    funcionar; relatos de quem joga pela Epic ajudam muito.
+  * Funciono no Windows 10 e 11.
+  * Fui testado principalmente na versão Steam. Também encontro as versões
+    Epic e Microsoft Store (esta ainda em teste); relatos de quem joga por
+    elas ajudam muito.
 
 
 ==========================================================================
@@ -321,7 +350,7 @@ Outras dicas:
 O jeito mais fácil: clique em "💬 Enviar sugestão", no rodapé da janela.
 Escolha Ideia, Erro, Elogio ou Outro, escreva e clique em "Enviar". Se
 quiser resposta, deixe um contato (é opcional). Dá para mandar junto o
-registro do programa (log), que não tem o seu nome, nem o nome do PC, nem
+meu registro (log), que não tem o seu nome, nem o nome do PC, nem
 a sua conta.
 Numa janela de erro, o botão "📨 Enviar este erro" já preenche tudo.
 
@@ -338,9 +367,10 @@ mais recentes). Seu nome de usuário e dados pessoais aparecem mascarados.
  GOSTOU?
 ==========================================================================
 
-O programa é gratuito e sempre vai ser. Se ele te ajudou, você pode apoiar
-pelo botão "Gostou? Apoie o projeto", no rodapé da janela. Deixar uma
-estrela no GitHub e indicar para os amigos também ajuda muito. Obrigado!
+Sou gratuito e sempre vou ser. Se eu te ajudei, você pode apoiar
+pelo botão "Gostou de mim? Apoie o projeto", no rodapé da janela. Deixar uma
+estrela no GitHub e indicar para os amigos também ajuda muito (e o Sherpa dá
+pulinhos). Obrigado e boa caçada! 🦌
 
 Página do projeto (código aberto):
     https://github.com/Sheeerpha/MissionRewind

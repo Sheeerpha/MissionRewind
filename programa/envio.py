@@ -11,6 +11,8 @@ Como preencher (o Sherpa faz uma vez, quando criar o formulário):
 - FORMULARIO = o pedaço entre /d/e/ e /viewform do link "Enviar" do formulário;
 - CAMPOS = os números "entry.NNN" de cada pergunta (aparecem no "link pré-preenchido").
 """
+
+from idiomas import t
 import threading
 import urllib.parse
 import urllib.request
@@ -42,7 +44,7 @@ def montar(tipo, texto, contato='', versao='', log=''):
 def enviar(tipo, texto, contato='', versao='', log='', tempo_limite=15):
     """Envia; levanta erro se não deu."""
     if not ligado():
-        raise RuntimeError('formulário não configurado')
+        raise RuntimeError(t('texto_envio_45'))
     dados = urllib.parse.urlencode(montar(tipo, texto, contato, versao, log)).encode('utf-8')
     pedido = urllib.request.Request(url(), data=dados, headers={
         'User-Agent': 'MissionRewind', 'Content-Type': 'application/x-www-form-urlencoded'})

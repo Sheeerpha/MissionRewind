@@ -274,7 +274,7 @@ def verificar(save, raiz):
     for chave, (exe, _nome) in PROGRAMAS.items():
         if exe in abertos and chave not in ja_em_uso:
             r.itens.append(Item(chave, 'atencao', t(f'item_{chave}'), {'pids': abertos[exe]}))
-    registro.log('Verificação: ' + ('tudo pronto' if not r.itens else
+    registro.log('Verificação: ' + (t('texto_diagnostico_277') if not r.itens else
                                     '; '.join(f'[{i.nivel}] {i.tipo}' for i in r.itens)))
     return r
 
@@ -401,7 +401,9 @@ def descobrir_causa(erro, caminho, exe):
         if os.path.exists(x):
             arquivos += arquivos_em(x, limite=500)
     usando = quem_usa(arquivos) if arquivos else []
-    if usando:
+    if usando is None:
+        c.textos.append(t('causa_processo_desconhecido'))
+    elif usando:
         c.textos.append(t('causa_em_uso', programas=', '.join(p.texto() for p in usando)))
         c.encontrada = True
     nuvem = next((n for n in (pasta_de_nuvem(x) for x in candidatos) if n), None)
@@ -415,5 +417,5 @@ def descobrir_causa(erro, caminho, exe):
             c.textos.append(t('causa_cfa_possivel'))
     if not c.textos:
         c.textos.append(t('causa_desconhecida'))
-    registro.log('Causa do erro: ' + ' | '.join(c.textos), 'ERRO')
+    registro.log(t('texto_diagnostico_420') + ' | '.join(c.textos), 'ERRO')
     return c

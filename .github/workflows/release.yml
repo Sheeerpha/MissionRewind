@@ -1,12 +1,16 @@
-# Build automático: roda os testes, gera o .exe e anexa o .zip na Release.
-# Dispara quando uma Release é publicada no site do GitHub (aba Releases > Draft a new release),
-# ou manualmente na aba Actions (nesse caso o .zip fica só em "Artifacts", sem Release).
-name: Build and release
+# Ao publicar uma Release no site do GitHub, roda os testes, gera o .zip e o instalador
+# e anexa tudo sozinho. Também dá para rodar à mão na aba Actions (só para conferir os pacotes).
+name: Build release packages
 
 on:
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      version:
+        description: 'Versão dos pacotes (por exemplo, v1.1.0)'
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -16,6 +20,27 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Validate version
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.version }}
+        run: |
+          if ($env:RELEASE_VERSION -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') {
+            throw 'Informe uma versão no formato v1.1.0.'
+          }
+          $source = Get-Content -LiteralPath programa/cotw_app.py -Raw
+          $match = [regex]::Match($source, "(?m)^VERSAO = '([0-9]+\.[0-9]+(?:\.[0-9]+)?)'\r?$")
+          if (-not $match.Success) { throw 'Não foi possível ler a versão do aplicativo.' }
+          $version = $match.Groups[1].Value
+          if ($version.Split('.').Count -eq 2) { $version += '.0' }
+          if ("v$version" -cne $env:RELEASE_VERSION) {
+            throw 'A versão informada difere da versão no código-fonte.'
+          }
+          "TAG=$env:RELEASE_VERSION" >> $env:GITHUB_ENV
+          "VERSION=$version" >> $env:GITHUB_ENV
 
       - uses: actions/setup-python@v5
         with:
@@ -23,52 +48,71 @@ jobs:
           allow-prereleases: true
 
       - name: Install PyInstaller and Pillow
-        run: python -m pip install --upgrade pip pyinstaller pillow
+        run: python -m pip install pyinstaller==6.22.3 pillow==13.0.0
 
-      - name: Run tests (synthetic saves, no real save needed)
+      - name: Run tests (synthetic saves)
+        env:
+          COTW_TESTES_SINTETICOS: '1'
         run: python -X utf8 programa/testes.py
 
-      - name: Build exe
-        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name MissionRewind --icon programa/icone.ico --add-data "programa/icone.ico;." --add-data "programa/mapas;mapas" --add-data "programa/fontes;fontes" programa/cotw_app.py
+      - name: Write executable details (name, author, version)
+        run: python -X utf8 programa/dados_exe.py dados_exe.txt
 
-      - name: Package
+      # um .exe só: a versão 1.0 se atualiza pelo .zip e espera exatamente um .exe dentro dele
+      - name: Build portable executable
+        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name MissionRewind --icon programa/icone.ico --version-file dados_exe.txt --add-data "programa/icone.ico;." --add-data "programa/mapas;mapas" --add-data "programa/fontes;fontes" programa/cotw_app.py
+
+      # arquivos separados: abre mais rápido
+      - name: Build installed program
+        run: python -m PyInstaller --noconfirm --clean --onedir --contents-directory arquivos_do_app --windowed --name MissionRewind --icon programa/icone.ico --version-file dados_exe.txt --add-data "programa/icone.ico;." --add-data "programa/mapas;mapas" --add-data "programa/fontes;fontes" programa/cotw_app.py
+
+      - name: Package portable ZIP
         shell: pwsh
         run: |
-          $versao = if ('${{ github.event_name }}' -eq 'release') { '${{ github.event.release.tag_name }}' } else { 'dev' }
-          $nome = "MissionRewind_$versao"
-          New-Item -ItemType Directory $nome | Out-Null
-          Copy-Item dist/MissionRewind.exe $nome/
-          Copy-Item 'programa/LEIA-ME (distribuicao).txt' "$nome/LEIA-ME_PRIMEIRO.txt"
-          Copy-Item 'programa/README (distribuicao).txt' "$nome/README_FIRST.txt"
-          Copy-Item 'programa/LEEME (distribuicao).txt' "$nome/LEEME_PRIMERO.txt"
-          Copy-Item LICENSE "$nome/LICENSE.txt"
-          Compress-Archive -Path $nome -DestinationPath "$nome.zip"
-          "ZIP=$nome.zip" >> $env:GITHUB_ENV
-          "TAG=$versao" >> $env:GITHUB_ENV
+          $name = "MissionRewind_$env:TAG"
+          New-Item -ItemType Directory -Path $name, release-packages | Out-Null
+          Copy-Item dist/MissionRewind.exe "$name/"
+          Copy-Item 'programa/LEIA-ME (distribuicao).txt' "$name/LEIA-ME_PRIMEIRO.txt"
+          Copy-Item 'programa/README (distribuicao).txt' "$name/README_FIRST.txt"
+          Copy-Item 'programa/LEEME (distribuicao).txt' "$name/LEEME_PRIMERO.txt"
+          Copy-Item LICENSE "$name/LICENSE.txt"
+          Compress-Archive -LiteralPath $name -DestinationPath "release-packages/$name.zip"
 
-      - name: Build installer (Inno Setup)
+      - name: Build installer
         shell: pwsh
         run: |
-          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
-          $numero = ('${{ env.TAG }}' -replace '^v', '') -replace '-.*$', ''
-          if ($numero -notmatch '^[0-9.]+$') { $numero = '0.0.0' }
-          & $iscc /Q "/DVersao=$numero" "/DTag=${{ env.TAG }}" "/DOrigem=..\dist" "/O$PWD" programa/instalador.iss
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-          "INSTALADOR=MissionRewind_Instalador_${{ env.TAG }}.exe" >> $env:GITHUB_ENV
+          # o visual do instalador precisa do Inno Setup 6.7 ou mais novo: versão oficial fixa, conferida pelo SHA-256
+          $setup = "$env:RUNNER_TEMP\innosetup.exe"
+          $pasta = "$env:RUNNER_TEMP\inno"
+          Invoke-WebRequest https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe -OutFile $setup
+          if ((Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash -ne '9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732') { throw 'Inno Setup diferente do esperado.' }
+          Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', "/DIR=$pasta" -Wait
+          $iscc = "$pasta\ISCC.exe"
+          if (-not (Test-Path -LiteralPath $iscc)) { throw 'Compilador Inno Setup não encontrado.' }
+          & $iscc /Q "/DVersao=$env:VERSION" "/DTag=$env:TAG" "/DOrigem=..\dist\MissionRewind" "/O$PWD\release-packages" programa/instalador.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Write SHA-256 checksums
+        shell: pwsh
+        run: |
+          $packages = @("MissionRewind_$env:TAG.zip", "MissionRewind_Instalador_$env:TAG.exe")
+          $checksums = foreach ($name in $packages) {
+            $hash = (Get-FileHash -LiteralPath "release-packages/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $name"
+          }
+          $checksums | Set-Content -LiteralPath release-packages/SHA256SUMS.txt -Encoding ascii
 
       - uses: actions/upload-artifact@v4
         with:
-          name: MissionRewind
-          path: |
-            ${{ env.ZIP }}
-            ${{ env.INSTALADOR }}
+          name: MissionRewind-${{ env.TAG }}
+          path: release-packages/
+          if-no-files-found: error
 
-      - name: Attach zip to the release
+      - name: Attach packages to the release
         if: github.event_name == 'release'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ github.event.release.tag_name }}
-          files: |
-            ${{ env.ZIP }}
-            ${{ env.INSTALADOR }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "$env:TAG" "release-packages/MissionRewind_$env:TAG.zip" "release-packages/MissionRewind_Instalador_$env:TAG.exe" release-packages/SHA256SUMS.txt --clobber --repo "$env:GITHUB_REPOSITORY"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

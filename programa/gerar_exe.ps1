@@ -23,7 +23,15 @@ if ($LASTEXITCODE -ne 0) { .venv\Scripts\python.exe -m pip install pillow }
 .venv\Scripts\python.exe -X utf8 testes.py
 if ($LASTEXITCODE -ne 0) { Write-Host 'Os testes falharam; o .exe NÃO foi gerado.'; exit 1 }
 
-.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --onefile --windowed --name MissionRewind --icon icone.ico --add-data "icone.ico;." --add-data "mapas;mapas" --add-data "fontes;fontes" cotw_app.py
+# Nome, autor e versão que aparecem nas propriedades do .exe
+$versaoExe = Join-Path ([IO.Path]::GetTempPath()) 'missionrewind_dados_exe.txt'
+.venv\Scripts\python.exe -X utf8 dados_exe.py $versaoExe
+if ($LASTEXITCODE -ne 0) { Write-Host 'Falha ao preparar os dados do .exe.'; exit 1 }
+# Portátil: um .exe só (a versão 1.0 se atualiza por ele, então o .zip precisa continuar assim)
+.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --onefile --windowed --name MissionRewind --icon icone.ico --version-file "$versaoExe" --add-data "icone.ico;." --add-data "mapas;mapas" --add-data "fontes;fontes" cotw_app.py
+if ($LASTEXITCODE -ne 0) { Write-Host 'Falha ao gerar o .exe.'; exit 1 }
+# Instalado: arquivos separados, abre mais rápido (dist\MissionRewind\)
+.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --onedir --contents-directory arquivos_do_app --windowed --name MissionRewind --icon icone.ico --version-file "$versaoExe" --add-data "icone.ico;." --add-data "mapas;mapas" --add-data "fontes;fontes" cotw_app.py
 if ($LASTEXITCODE -ne 0) { Write-Host 'Falha ao gerar o .exe.'; exit 1 }
 
 $pasta = Join-Path $projeto $nome
@@ -42,7 +50,7 @@ $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\I
           "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
 if ($iscc) {
     $numero = $linha.Matches[0].Groups[1].Value
-    & $iscc /Q "/DVersao=$numero" "/DTag=$versao" /DOrigem=dist "/O$projeto" instalador.iss
+    & $iscc /Q "/DVersao=$numero" "/DTag=$versao" /DOrigem=dist\MissionRewind "/O$projeto" instalador.iss
     if ($LASTEXITCODE -ne 0) { Write-Host 'Falha ao gerar o instalador.'; exit 1 }
     Write-Host "Instalador: $(Join-Path $projeto "MissionRewind_Instalador_$versao.exe")"
 } else {

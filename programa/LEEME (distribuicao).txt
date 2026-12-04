@@ -1,8 +1,8 @@
-﻿==========================================================================
-  Mission Rewind  -  versión 1.0
+==========================================================================
+  Mission Rewind  -  versión 1.1.0
   Reiniciar y retroceder misiones por mapa  -  theHunter: Call of the Wild
   (antes se llamaba "ResetMissionsCOTW")
-  Hecho por Sheeerpha  -  gratuito y de código abierto
+  Hecho por Sheeerpha (Sherpa)  -  gratuito y de código abierto
 ==========================================================================
 
   Português: LEIA-ME_PRIMEIRO.txt   |   English: README_FIRST.txt
@@ -11,13 +11,14 @@
 RESUMEN EN 30 SEGUNDOS
 ----------------------
   En el juego, reiniciar las misiones borra las de TODOS los mapas a la
-  vez. Mission Rewind cambia solo el mapa que TÚ elijas, de dos formas:
+  vez. Qué delicado, ¿no? Yo, Mission Rewind, cambio solo el mapa que TÚ
+  elijas, de dos formas:
 
     * REINICIAR TODO: pone a cero todas las misiones del mapa (como un
       personaje nuevo).
-    * RETROCEDER MISIONES: retrocede solo algunas misiones de la historia
-      y las rehaces desde ahí (ideal para una misión atascada o con
-      errores).
+    * RETROCEDER MISIONES DE LA HISTORIA: retrocede solo algunas
+      misiones de la historia y las rehaces desde ahí (ideal para una
+      misión atascada, con errores o con berrinche).
 
   Lo que NO cambia: los demás mapas, nivel, XP, dinero, habilidades,
   armas, animales, trofeos y todo lo demás de la partida.
@@ -25,49 +26,55 @@ RESUMEN EN 30 SEGUNDOS
   En resumen:
     1. Instálalo (o extrae el .zip)
     2. Cierra el juego
-    3. Abre Mission Rewind
+    3. Ábreme
     4. Sigue la barra de pasos de arriba, de izquierda a derecha
     5. Elige el mapa y qué hacer, y haz clic en el botón grande
-    6. Abre el juego desde la misma plataforma de la partida (Steam o Epic)
+    6. Abre el juego desde la misma plataforma de la partida (Steam, Epic
+       o Microsoft Store)
 
-  El programa no es oficial y puede tener fallos. Por eso hace una copia
-  de seguridad antes de todo y te deja deshacer.
+  No soy oficial y puedo tener fallos (salí a mi padre). Por eso hago una
+  copia de seguridad antes de todo y te dejo deshacer. 🛟
 
 
 ==========================================================================
  PARTE 1 - DESCARGAR Y ABRIR
 ==========================================================================
 
-El programa viene en DOS VERSIONES. Las dos son el MISMO programa, con
-las mismas funciones: elige la que te resulte más fácil.
+Vengo en DOS VERSIONES. Las dos soy YO, con las mismas funciones y los
+mismos chistes: elige la que te resulte más fácil.
 
 Dónde descargar: https://github.com/Sheeerpha/MissionRewind/releases/latest
 En esa página, baja hasta "Assets" y haz clic en el archivo que quieras.
 
   +-----------------------+------------------------------------------+
-  | INSTALADOR            | MissionRewind_Instalador_v1.0.0.exe      |
-  | (recomendado)         | Se instala en el PC y crea accesos en el |
-  |                       | menú Inicio y en el Escritorio.          |
+  | INSTALADOR            | MissionRewind_Instalador_v1.1.0.exe      |
+  | (recomendado)         | Se instala en el PC y crea un acceso en  |
+  |                       | el Escritorio (y en Inicio, si quieres). |
   +-----------------------+------------------------------------------+
-  | PORTÁTIL (.zip)       | MissionRewind_v1.0.0.zip                 |
+  | PORTÁTIL (.zip)       | MissionRewind_v1.1.0.zip                 |
   |                       | No instala nada: solo extraer y abrir.   |
   |                       | Bueno si prefieres no instalar.          |
   +-----------------------+------------------------------------------+
 
 [A] VERSIÓN INSTALADOR
-    1. Haz doble clic en MissionRewind_Instalador_v1.0.0.exe.
+    1. Haz doble clic en MissionRewind_Instalador_v1.1.0.exe.
     2. Si aparece la pantalla azul de Windows, mira el punto [C] abajo.
     3. Elige el idioma y haz clic en "Siguiente" hasta "Instalar".
        - No pide contraseña de administrador: se instala solo para tu
          usuario, en %LOCALAPPDATA%\Programs\MissionRewind.
-       - El acceso directo en el Escritorio viene marcado (puedes
-         desmarcarlo).
+       - El instalador tiene el mismo aspecto que yo (claro u oscuro,
+         igual que Windows).
+       - El acceso directo en el Escritorio viene marcado; el del menú
+         Inicio viene desmarcado (márcalo si quieres). Si ya me tenías
+         instalado, te quedas con los accesos que ya tienes.
+       - Instalado, abro más rápido que la versión portátil.
     4. Al final, deja marcado "Ejecutar Mission Rewind" y haz clic en
-       "Finalizar". Después, ábrelo desde el menú Inicio o el acceso
-       directo.
+       "Finalizar". Después, ábrelo desde el acceso directo (o desde el
+       menú Inicio).
 
-    ¿Ejecutaste el instalador con el programa ya instalado? Te pregunta
-    qué hacer: Actualizar, Reparar (instalar de nuevo) o Desinstalar.
+    ¿Ejecutaste el instalador y yo ya estaba instalado? Te pregunta qué
+    hacer conmigo: Actualizar, Reparar (instalar de nuevo) o Desinstalar
+    (sin rencores).
 
     Para DESINSTALAR: Configuración de Windows > Aplicaciones > Mission
     Rewind > Desinstalar (o ejecuta el instalador otra vez > Desinstalar).
@@ -76,23 +83,23 @@ En esa página, baja hasta "Assets" y haz clic en el archivo que quieras.
 [B] VERSIÓN PORTÁTIL (.zip)
     1. Haz clic derecho en el archivo .zip y elige "Extraer todo...".
     2. Abre la carpeta extraída y haz doble clic en MissionRewind.exe.
-       Usa siempre el programa desde la carpeta extraída, nunca desde
-       dentro del .zip.
+       Ábreme siempre desde la carpeta extraída, nunca desde dentro del
+       .zip (ahí dentro no quepo bien).
     3. Deja la carpeta en un lugar fijo (por ejemplo, en el Escritorio o
        en Documentos). Si mueves la carpeta, Windows Defender puede pedir
        que lo permitas de nuevo (mira la PARTE 4).
 
-    Para QUITARLO: solo borra la carpeta. Tus partidas y copias siguen.
+    Para QUITARME: solo borra la carpeta. Tus partidas y copias siguen.
 
 [C] LA PANTALLA AZUL "WINDOWS PROTEGIÓ SU PC"
     La primera vez (en las dos versiones), Windows probablemente mostrará
-    esta pantalla azul.
+    esta pantalla azul. Tranqui, no es ESA pantalla azul. 😅
 
     Es NORMAL. Aparece con todo programa sin "firma digital" (un
     certificado de pago, renovado cada año, que compran las empresas
-    grandes). Este programa es gratuito y hecho por un jugador, así que no
-    la tiene. El aviso es solo una precaución: no significa que tenga
-    virus.
+    grandes). Soy gratuito y me hizo un jugador (que se lo gasta todo en
+    munición), así que no la tengo. El aviso es solo una precaución: no
+    significa que tenga virus.
 
     Para continuar:
       a) Haz clic en "Más información" (el texto pequeño bajo el mensaje).
@@ -100,35 +107,32 @@ En esa página, baja hasta "Assets" y haz clic en el archivo que quieras.
       Listo. Normalmente solo pasa la primera vez.
 
     ¿Quieres comprobarlo antes? El código es abierto y cualquiera puede
-    ver lo que hace el programa: https://github.com/Sheeerpha/MissionRewind
+    ver lo que hago: https://github.com/Sheeerpha/MissionRewind
     Los archivos de la página "Releases" los genera el propio GitHub a
     partir de ese código. Descarga siempre desde la página oficial.
 
-[D] ACTUALIZACIONES (las dos versiones se actualizan solas)
-    Cada vez que se abre, el programa comprueba si salió una versión
-    nueva. Si salió, aparece la ventana "Versión nueva" con lo que cambió:
-      * "Actualizar ahora": descarga la versión nueva (solo del GitHub del
-        proyecto), comprueba el archivo, lo cambia en el mismo lugar y se
-        abre de nuevo.
-      * "Quedarme con esta versión": no cambia nada. Una barra verde
-        arriba recuerda que hay versión nueva ("Ver y actualizar").
-    Tus partidas, copias y ajustes no cambian al actualizar.
-
+[D] ACTUALIZACIONES
+    Yo aviso si hay una versión nueva de mí. En la edición instalada,
+    Actualizar ahora descarga y verifica el instalador, que pide tu
+    confirmación y actualiza en la carpeta actual. Al terminar, ábreme
+    desde mi acceso directo. La edición portátil abre la página de la
+    versión en GitHub. Si usas la 1.0, descarga y abre el instalador nuevo
+    desde GitHub para esta primera actualización.
 
 ==========================================================================
- PARTE 2 - USAR EL PROGRAMA
+ PARTE 2 - CÓMO USARME
 ==========================================================================
 
 AL ABRIR
-    Aparece el aviso "Antes de empezar" (lo que el programa hace y no
-    hace). La primera vez también:
-      * te deja elegir el tema CLARO u OSCURO;
-      * ofrece "Copiar todas": una copia completa de todas las partidas
+    Aparece el aviso "Antes de empezar" (lo que hago y no hago).
+    La primera vez también:
+      * te dejo elegir el tema CLARO u OSCURO;
+      * ofrezco "Copiar todas": una copia completa de todas las partidas
         del PC, antes de nada (recomendado);
-      * muestra el tutorial "Cómo usar". Vuelve cuando quieras con el
+      * muestro el tutorial "Cómo usar". Vuelve cuando quieras con el
         botón verde "Cómo usar", arriba.
 
-CÓMO ES LA VENTANA
+CÓMO ES MI CARA
     * ARRIBA: "Cómo usar", "Configuración" (idioma, tema, accesibilidad y
       más) y "Acerca de".
     * BARRA DE PASOS (justo debajo): Verificación > Tu partida > Copia
@@ -139,11 +143,12 @@ CÓMO ES LA VENTANA
     * ABAJO: el cuadro "¿Necesitas deshacer?" (siempre disponible) y el
       pie de la ventana.
 
-    Un marco verde que "respira" muestra dónde hacer clic ahora.
+    Un marco verde que "respira" muestra dónde hacer clic ahora. Es mi
+    forma educada de señalar con el dedo. 👉
 
 PASO 1 - VERIFICACIÓN
-    El programa comprueba si el juego, Steam u otro programa está usando
-    los archivos de la partida.
+    Olfateo si el juego, Steam u otro programa está usando los archivos de
+    la partida. 🐾
     * Algo que lo IMPIDE (ej.: el juego abierto): haz clic en "Ver
       detalles", resuélvelo (los botones ayudan) y luego en "Comprobar de
       nuevo".
@@ -151,29 +156,31 @@ PASO 1 - VERIFICACIÓN
       clic en "Leí el aviso, quiero continuar".
 
 PASO 2 - TU PARTIDA
-    El programa encuentra tu partida solo (Steam o Epic) y muestra el
-    NIVEL, la XP, el DINERO y las misiones del personaje, para que estés
+    Encuentro tu partida por mi cuenta (Steam, Epic o Microsoft Store) y
+    muestro el NIVEL, la XP, el DINERO y las misiones del personaje, para que estés
     seguro de que es la tuya. La etiqueta "MÁS RECIENTE" marca la partida
     jugada por última vez. Si es correcta, haz clic en "Sí, es esta
     partida".
     * ¿Más de una partida? Haz clic en "⇄ Cambiar partida": hay una
       tarjeta por partida, con cuenta, fecha y nivel. Haz clic en "Usar
       esta".
-    * ¿No encontró la partida? Haz clic en "Elegir carpeta" y elige la
-      carpeta "Avalanche Studios", dentro de Documentos. El programa busca
-      la partida ahí dentro y recuerda esa carpeta para la próxima vez.
+    * ¿No encontré la partida? Pasa. Haz clic en "Elegir carpeta" y elige la
+      carpeta "Avalanche Studios", dentro de Documentos. Busco la
+      partida ahí dentro y recuerdo esa carpeta para la próxima vez.
+    * Microsoft Store: todavía estoy en prueba con esa versión del juego.
+      Antes del primer cambio, muestro un aviso y pido una copia completa.
 
 PASO 3 - COPIA COMPLETA (obligatoria)
     Si aún no tienes ninguna, haz clic en "Copia de seguridad de la
-    partida completa": guarda una copia de TODOS los archivos de la
+    partida completa": guardo una copia de TODOS los archivos de la
     partida. Puedes darle un nombre (ej.: "antes del DLC").
     Si tu última copia tiene más de 2 días, el paso se pone amarillo y
     sugiere hacer una nueva. Puedes seguir con la vieja en "Seguir con la
     de X días".
 
-ELIGE QUÉ HACER: "REINICIAR TODO" O "RETROCEDER MISIONES"
+ELIGE QUÉ HACER: "REINICIAR TODO" O "RETROCEDER MISIONES DE LA HISTORIA"
     En el panel de la derecha hay dos botones lado a lado. ¿Dudas? Haz
-    clic en "¿Cuál elegir? Mira la diferencia" (tutorial con dibujos).
+    clic en "¿Cuál elegir? Te lo explico" (tutorial con dibujos).
 
 ELIGE EL MAPA (cuadro MAPAS, a la izquierda)
     Cada mapa muestra cuánto de la historia ya hiciste (ej.: "Historia
@@ -184,6 +191,11 @@ ELIGE EL MAPA (cuadro MAPAS, a la izquierda)
       cuando entras en él).
     * ⚠ = una actualización del juego cambió misiones de ese mapa después
       de que las jugaste (mira la PARTE 4).
+    * "PRÓXIMAMENTE" (al final de la lista) = mapa nuevo que todavía no
+      llegó al juego, como Goodnight Ranch. Puedes ver la foto y el
+      escudo. Cuando salga, podrás reiniciar y restaurar sus misiones;
+      "Retroceder misiones de la historia" llega en una actualización
+      poco después.
 
     REINICIAR TODO
       Pone a cero TODAS las misiones del mapa (historia y secundarias),
@@ -192,12 +204,12 @@ ELIGE EL MAPA (cuadro MAPAS, a la izquierda)
       marcados.
       Haz clic en el botón verde "Reiniciar N mapas" y confirma.
 
-    RETROCEDER MISIONES (de la historia)
+    RETROCEDER MISIONES DE LA HISTORIA
       Haz clic en un mapa. Arriba aparece "Estás en:" con el NOMBRE de la
       misión de la historia en la que estás.
       Elige cuántas misiones retroceder en la LÍNEA DE TIEMPO: haz clic o
       arrastra, usa los botones − y +, las flechas del teclado o la rueda
-      del ratón. El programa muestra el NOMBRE de la misión en la que vas
+      del ratón. Te muestro el NOMBRE de la misión en la que vas
       a recomenzar y la lista "Lo que vuelve".
       * 0 = recomienza solo la misión en la que estás, desde el principio
         (para una misión atascada).
@@ -205,23 +217,23 @@ ELIGE EL MAPA (cuadro MAPAS, a la izquierda)
         retroceden (sus nombres se muestran antes). Las demás secundarias
         no cambian.
       * Al rehacer las misiones, el juego puede dar XP y dinero de nuevo.
-      Haz clic en el botón naranja "Retroceder N misiones en ..." y
+      Haz clic en el botón naranja "Volver a (nombre de la misión)" y
       confirma.
 
       Los nombres de las misiones se leen del juego instalado en tu PC
-      (nada del juego va dentro del programa). Si no se encuentra el
+      (nada del juego va dentro de mí). Si no se encuentra el
       juego, aparece "Misión 5 de la historia" y puedes usar "Elegir la
       carpeta del juego".
 
-    Antes de cambiar nada, el programa hace solo una copia de las
-    misiones. Los demás mapas nunca cambian.
+    Antes de cambiar nada, hago una copia de las misiones por mi cuenta,
+    sin que nadie la pida. Los demás mapas nunca cambian.
 
 DESPUÉS (la pantalla "¡Listo!" te lo recuerda)
-    1. Abre el juego desde la MISMA plataforma de la partida. El programa
-       siempre dice cuál: "Después, abre el juego desde STEAM" (o EPIC).
+    1. Abre el juego desde la MISMA plataforma de la partida. Yo
+       siempre digo cuál: "Después, abre el juego desde STEAM" (o EPIC).
     2. Si Steam Cloud o Epic Cloud pregunta qué versión usar, elige la
-       LOCAL (la de este ordenador).
-       (Si eliges la de la nube, el cambio se deshace.)
+       LOCAL (la de este equipo).
+       (Si eliges la de la nube, el cambio se deshace y me pongo triste.)
     3. Entra en el mapa: las misiones estarán listas para rehacerlas.
 
 
@@ -234,65 +246,74 @@ disponible. El enlace "¿Cómo funciona?" abre un tutorial con dibujos.
 
   * "Restaurar misiones"  ->  devuelve SOLO las misiones.
     1. Haz clic en "Restaurar misiones".
-    2. Elige la copia en la lista (la más reciente está justo debajo del
-       🔒).
+       Elige "Todas las reservas" o "Una reserva" (y cuál).
+       Puedes restaurar una sola reserva INCLUSO DESPUÉS de haber jugado
+       en ella: las demás reservas se quedan como están.
+    2. Elige la copia en la lista (la más reciente es la primera).
     3. Revisa la tabla de abajo: las filas AMARILLAS son las que cambian.
-    4. Haz clic en "Restaurar esta copia" y confirma.
+    4. Haz clic en "Restaurar todas las reservas" (o "Restaurar" + el
+       nombre del mapa) y confirma.
 
   * "Restaurar partida completa"  ->  devuelve la partida ENTERA.
     Elige una copia completa (el nombre que le diste aparece en la lista).
     Atención: todo lo que jugaste después de esa copia se pierde.
     (La partida actual se guarda antes, por seguridad.)
 
-  * "Historial": la lista de todo lo que el programa hizo en esta partida
+  * "Historial": la lista de todo lo que hice en esta partida
     (reinicios, misiones retrocedidas, copias y restauraciones), por día.
 
   * "Carpeta de copias": abre la carpeta donde están las copias. Dentro
-    de Backups_SAVE hay un archivo que explica cómo restaurar a mano.
+    de Backups_FULL hay un archivo que explica cómo restaurar a mano.
 
 TU COPIA ORIGINAL 🔒 (SIEMPRE GUARDADA)
-    La primera vez que usas el programa, guarda tus misiones como
-    estaban. Esa copia original se queda PARA SIEMPRE.
-    Para volver todo como estaba antes de usar el programa:
-      "Restaurar misiones" -> elige la fila verde "🔒 Copia original",
-      siempre arriba de la lista -> "Restaurar esta copia" -> confirma.
+    La primera vez que me usas, guardo tus misiones como estaban.
+    Esa copia original se queda PARA SIEMPRE.
+    Para volver todo como estaba antes de conocerme:
+      "Restaurar misiones" -> elige la fila verde marcada "Original",
+      al final de la lista -> "Restaurar todas las reservas" -> confirma.
 
-Dónde están las copias:
-    Documentos\BKP_Saves_COTW_Mission_Rewind  (carpeta oculta)
-    -> Backups_MISSIONS : hasta 50 copias de las misiones. Pasado eso, la
-       más antigua se borra sola, MENOS la copia original 🔒.
-    -> Backups_SAVE     : hasta 5 copias de la partida completa. La más
-       antigua queda protegida hasta 2 días; después, la protección pasa
-       a la siguiente. La copia más reciente nunca se borra.
+Dónde se guardan las copias:
+    Documentos\BKP_Saves_COTW_Mission_Rewind\<plataforma>\<id de partida>
+    Backups_MISSIONS guarda hasta 100 copias en Single_Reserve y Multi_Reserve.
+    Backups_FULL guarda hasta 5 copias completas. La copia protegida aparece
+    al final. La bienvenida ofrece renovarla si el juego guarda de nuevo
+    en esa partida después de dos días.
+
+BOTÓN DE EMERGENCIA 🛟 (COPIA AUTOMÁTICA DE LA PARTIDA ENTERA)
+    La primera vez que me abres, y en cada versión nueva mía, guardo una
+    copia de la partida ENTERA por mi cuenta, sin preguntar (hasta 20).
+    Si algún día todo sale mal, haz clic en "Configuración" (⚙) ->
+    "🛟 Botón de Emergencia", elige la copia y mantén pulsado el botón
+    para devolver la partida como estaba.
 
 
 ==========================================================================
  PARTE 4 - SI APARECE ALGÚN AVISO
 ==========================================================================
 
-"Windows está impidiendo que el programa guarde archivos"
+Cuando Windows no me deja guardar archivos
     Pasa cuando la protección "Acceso controlado a carpetas" de Windows
     Defender está activada (protege la carpeta Documentos, donde está la
-    partida). Haz clic en "Cómo permitirlo (paso a paso)": el programa
-    muestra 6 pasos con dibujos y un botón para copiar su ruta. Lleva
+    partida). Haz clic en "Cómo permitirlo (paso a paso)": te
+    muestro 6 pasos con dibujos y un botón para copiar mi ruta. Lleva
     cerca de 1 minuto y solo hace falta una vez.
-    Atención: si mueves el programa a otra carpeta, hay que permitirlo de
-    nuevo.
+    Atención: si me mueves a otra carpeta, hay que permitirme de nuevo.
 
 El paso 1 dice "Algo lo impide" o "N aviso(s)"
     Algo está usando los archivos de la partida (el juego, Steam,
     OneDrive...). Haz clic en "Ver detalles". La ventana muestra qué es y
-    ofrece botones como "Cerrar Steam" o "Corregir". El programa NUNCA
-    cierra nada solo ni a la fuerza: solo cuando haces clic. El juego lo
+    ofrece botones como "Cerrar Steam" o "Corregir". Yo NUNCA
+    cierro nada por mi cuenta ni a la fuerza: solo cuando haces clic. El juego lo
     cierras desde su propio menú. Esta comprobación ocurre solo en tu
-    ordenador.
+    equipo.
 
-"No encontré la partida por mi cuenta"
+"No encontré la partida por mi cuenta. ¿Me das una pista? 🐾"
     Usa "Elegir carpeta" en el paso 2 (mira la PARTE 2).
 
-"El juego cambió las misiones de este mapa" (⚠ en la lista de mapas)
+"El juego cambió las misiones de este mapa (y ni me avisó)"
+(⚠ en la lista de mapas)
     Una actualización del juego añadió etapas a misiones que ya habías
-    hecho. Por seguridad, el programa no retrocede esas misiones. Si
+    hecho. Por seguridad, no retrocedo esas misiones. Si
     quieres empezar el mapa de nuevo, usa "Reiniciar todo" en él: el juego
     crea las misiones otra vez, ya en la versión nueva.
 
@@ -305,36 +326,40 @@ El juego preguntó qué versión de la partida usar (nube)
 ==========================================================================
 
 Haz clic en "Configuración" (⚙), arriba en la ventana:
-  * Idioma: portugués, inglés o español (la primera vez, el programa se
-    abre en el idioma de Windows).
+  * Idioma: portugués, inglés o español (la primera vez, me abro
+    en el idioma de Windows).
   * Tema: claro u oscuro.
   * Apariencia: "Predeterminado" o "Minimalista" (blanco, gris y letra
     fina).
   * Accesibilidad:
-      - Tamaño del texto: 100%, 125% o 150%.
+      - Tamaño del texto: 100%, 115%, 125% o 150%.
       - Daltonismo: Protan (rojo), Deutan (verde), Tritan (azul) o
-        Acromatopsia (gris). Los colores del programa cambian para
+        Acromatopsia (gris). Mis colores cambian para
         distinguirlos fácilmente. Los avisos siempre tienen icono y texto,
         nunca solo color.
       - Alto contraste, Reducir animaciones y Fuente simple (la de
         Windows).
-  * Bromas: activa o desactiva los mensajes graciosos (desactivadas,
-    quedan solo los que explican).
-  * Borrar caché: borra solo lo que el programa guarda para ir más rápido
-    y se abre de nuevo, como la primera vez. No borra partidas, copias ni
-    tus preferencias.
+  * Bromas: activa o desactiva mis mensajes graciosos (desactivadas, quedan
+    solo los que explican, y yo sufro en silencio).
+  * Botón de Emergencia: las copias automáticas de la partida entera
+    (mira la PARTE 3).
+  * Borrar caché: tres opciones (rápida, elegir qué borrar o volver todo
+    a lo predeterminado). Explico cada una antes y me abro de nuevo al
+    final. Las partidas nunca se borran; las copias, solo si lo pides y
+    escribes la palabra de confirmación.
   * Abrir los registros / Abrir la carpeta de copias.
 
 Otros consejos:
-  * El programa abre una sola ventana: si haces clic otra vez en el
-    acceso directo, trae la ventana que ya está abierta.
-  * Las fotos de los mapas son de autoría de Sheeerpha (tomadas en el
+  * Abro una sola ventana: si haces clic otra vez en el acceso directo,
+    traigo la que ya está abierta. Con uno como yo basta.
+  * Recuerdo dónde dejaste mi ventana (y en qué monitor).
+  * Las fotos de los mapas son de autoría de Sheeerpha (Sherpa) (tomadas en el
     juego). Los escudos de los mapas son © Expansive Worlds / Avalanche
     Studios.
-  * Funciona en Windows 10 y 11.
-  * Probado en la versión de Steam. La versión de Epic también se
-    encuentra y debería funcionar; los comentarios de quien juega en Epic
-    ayudan mucho.
+  * Funciono en Windows 10 y 11.
+  * Me probaron sobre todo en la versión de Steam. También encuentro las
+    versiones de Epic y Microsoft Store (esta todavía en prueba); los
+    comentarios de quien juega en ellas ayudan mucho.
 
 
 ==========================================================================
@@ -344,7 +369,7 @@ Otros consejos:
 Lo más fácil: haz clic en "💬 Enviar sugerencia", en el pie de la
 ventana. Elige Idea, Error, Elogio u Otro, escribe y haz clic en
 "Enviar". Si quieres respuesta, deja un contacto (es opcional). También
-puedes enviar el registro del programa (log), que no tiene tu nombre, ni
+puedes enviar mi registro (log), que no tiene tu nombre, ni
 el nombre del PC, ni tu cuenta.
 En una ventana de error, el botón "📨 Enviar este error" ya lo rellena
 todo.
@@ -363,10 +388,10 @@ ocultos.
  ¿TE GUSTÓ?
 ==========================================================================
 
-El programa es gratuito y siempre lo será. Si te ayudó, puedes apoyarlo
-con el botón "¿Te gustó? Apoya el proyecto", en el pie de la ventana.
+Soy gratuito y siempre lo seré. Si te ayudé, puedes apoyar el proyecto
+con el botón "¿Te caigo bien? Apoya el proyecto", en el pie de la ventana.
 Dejar una estrella en GitHub y recomendarlo a tus amigos también ayuda
-mucho. ¡Gracias!
+mucho (y Sherpa da saltitos). ¡Gracias y buena caza! 🦌
 
 Página del proyecto (código abierto):
     https://github.com/Sheeerpha/MissionRewind

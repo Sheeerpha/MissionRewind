@@ -110,7 +110,7 @@ def _ler_traducoes(arc, off, tam, hashes):
         f.seek(off)
         b = f.read(tam)
     if b[:4] != b' FDA':
-        raise ValueError('traduções em formato desconhecido')
+        raise ValueError(idiomas.t('texto_jogo_113'))
     _mg, _v, ic, io, *_ = struct.unpack_from('<4s10I', b, 0)
     _nh, _th, base, _size, _ni = struct.unpack_from('<IIIIQ', b, io)
     lp, ln = struct.unpack_from('<IxxxxQ', b, base)
@@ -144,7 +144,7 @@ def carregar_nomes(hashes, pasta_jogo=None):
     try:
         achado = _achar_traducoes(arquivos)
         if achado is None:
-            registro.log('Nomes das missões: arquivo de traduções não encontrado no jogo.', 'AVISO')
+            registro.log(idiomas.t('texto_jogo_147'), 'AVISO')
             return None
         arc, off, tam = achado
         marca = f'{os.path.normcase(arc)}|{off}|{tam}|{int(os.path.getmtime(arc))}'

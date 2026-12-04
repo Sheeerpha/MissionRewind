@@ -8,11 +8,15 @@
   número da conta Steam aparece só pelo final (7656…4881).
 - O log nunca derruba o programa: se não der para gravar, ele simplesmente desliga.
 """
+
+from idiomas import t
 import datetime
+import functools
 import os
 import platform
 import re
 import sys
+import time
 import traceback
 
 PASTA = os.path.join(os.environ.get('LOCALAPPDATA', os.path.expanduser('~')), 'MissionRewind', 'logs')
@@ -57,6 +61,9 @@ def mascarar(texto):
     pc = os.environ.get('COMPUTERNAME', '')
     if len(pc) >= 3:
         texto = re.sub(re.escape(pc), '<pc>', texto, flags=re.IGNORECASE)
+    # contas Epic (32 letras e números) e e-mails
+    texto = re.sub(r'(?<![0-9a-fA-F])([0-9a-fA-F]{4})[0-9a-fA-F]{24}([0-9a-fA-F]{4})(?![0-9a-fA-F])', r'\1…\2', texto)
+    texto = re.sub(r'[\w.+-]+@[\w-]+\.[\w.]+', '<e-mail>', texto)
     # contas Steam (76561...): mostra só o final
     texto = re.sub(r'7656119\d{10}', lambda m: '7656…' + m.group(0)[-4:], texto)
     return texto
@@ -121,11 +128,36 @@ def log(mensagem, nivel='INFO'):
         pass
 
 
+def clique(texto):
+    """Botão ou link clicado (só o nome dele)."""
+    texto = ' '.join(str(texto or '').split())
+    if texto:
+        log(f'Clique: {texto[:80]}')
+
+
+def medir(nome):
+    """Decorador: anota o começo, o resultado e a duração de uma operação."""
+    def por_volta(funcao):
+        @functools.wraps(funcao)
+        def rodar(*args, **kwargs):
+            inicio = time.perf_counter()
+            log(f'Início: {nome}')
+            try:
+                resultado = funcao(*args, **kwargs)
+            except Exception as erro:
+                log(f'Falhou: {nome} em {time.perf_counter() - inicio:.2f} s ({type(erro).__name__})', 'ERRO')
+                raise
+            log(f'Concluído: {nome} em {time.perf_counter() - inicio:.2f} s')
+            return resultado
+        return rodar
+    return por_volta
+
+
 def log_erro(mensagem, erro):
     log(f'{mensagem}: {erro!r}', 'ERRO')
     if _arquivo and isinstance(erro, BaseException):
         detalhes = ''.join(traceback.format_exception(type(erro), erro, erro.__traceback__))
-        log('Detalhes técnicos:\n' + detalhes.rstrip(), 'ERRO')
+        log(t('texto_registro_128') + detalhes.rstrip(), 'ERRO')
 
 
 def conteudo_atual(limite=20000):

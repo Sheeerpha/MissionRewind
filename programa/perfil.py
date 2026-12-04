@@ -4,6 +4,8 @@ O arquivo tem o mesmo cabeçalho SAVE/COMP + zlib + 5 bytes do arquivo de missõ
 ADF (formato da Avalanche). Os valores são lidos pelos NOMES dos membros (Level, Xp, Cash) do tipo
 PlayerProfileData_*, nunca por posição fixa, para continuar funcionando se o jogo mudar o tipo.
 """
+
+from idiomas import t
 import os
 import struct
 import zlib
@@ -17,7 +19,7 @@ def _adf(dados):
     if dados[:4] == b'SAVE':
         dados = zlib.decompress(dados[32:])[5:]
     if dados[:4] != b' FDA':
-        raise ValueError('não é ADF')
+        raise ValueError(t('texto_perfil_20'))
     return dados
 
 

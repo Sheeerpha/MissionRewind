@@ -9,6 +9,8 @@ import tkinter as tk
 from tkinter import font as tkfont
 from tkinter import ttk
 
+import icones
+import registro
 import temas
 
 
@@ -205,10 +207,18 @@ class Circulo(tk.Canvas):
         self.itemconfigure(self._img, image=img_circulo(self, estado, self.fundo, self.tam))
         texto = '' if estado == 'feito' else self.numero
         cor = {'atual': c['destaque_texto'], 'aviso': '#ffffff', 'erro': '#ffffff', 'quente': '#ffffff'}.get(estado, c['fraco'])
+        nome, resto = icones.separar(texto)
+        if nome and not resto:                    # símbolo: vira o ícone desenhado
+            self.itemconfigure(self._txt, text='')
+            lado = round(self.tam * 0.5)
+            if not getattr(self, '_ico', None):
+                self._ico = self.create_image(self.tam / 2, self.tam / 2)
+            self.itemconfigure(self._ico, image=icones.imagem(self, nome, lado, cor))
+            return
         self.itemconfigure(self._txt, text=texto, fill=cor)
 
 
-class Link(tk.Label):
+class Link(icones.Rotulo):
     """Texto clicável sublinhado. Tem invoke(), state() e instate() como um botão."""
 
     def __init__(self, pai, texto='', comando=None, forte=False, fundo=None, tamanho=10, sublinhado=True,
@@ -219,7 +229,7 @@ class Link(tk.Label):
         estilo = ['underline'] if sublinhado else []
         if negrito:
             estilo.append('bold')
-        super().__init__(pai, text=texto, bg=self.fundo, fg=self.cor_normal, cursor='hand2', bd=0, padx=0, pady=0,
+        super().__init__(pai, text=texto, cor_do_icone=self.cor_normal, bg=self.fundo, fg=self.cor_normal, cursor='hand2', bd=0, padx=0, pady=0,
                          font=temas.fonte(tamanho, *estilo))
         self.comando = comando
         self._desativado = False
@@ -229,6 +239,7 @@ class Link(tk.Label):
 
     def invoke(self):
         if not self._desativado and self.comando:
+            registro.clique(self.cget('text'))
             return self.comando()
 
     def state(self, especificacao=None):
@@ -290,8 +301,12 @@ class Pilula(tk.Canvas):
         estado = 'quente' if tom == 'quente' else 'atual'
         self.create_image(px(5), (alt - ic) // 2, anchor='nw', image=img_circulo(self, estado, suave, ic))
         cor_icone = '#ffffff' if tom == 'quente' else c['destaque_texto']
-        self._icone = self.create_text(px(5) + ic / 2, alt / 2, text=icone, fill=cor_icone,
-                                       font=temas.fonte(8, 'bold'))
+        nome, resto = icones.separar(icone)
+        if nome and not resto:
+            self._icone = self.create_image(px(5) + ic / 2, alt / 2, image=icones.imagem(self, nome, px(13), cor_icone))
+        else:
+            self._icone = self.create_text(px(5) + ic / 2, alt / 2, text=icone, fill=cor_icone,
+                                           font=temas.fonte(8, 'bold'))
         self.create_text(px(5) + ic + px(8), alt / 2, text=texto, anchor='w', fill=forte, font=f)
         self.texto, self.comando = texto, comando
         self.bind('<Button-1>', lambda e: self.invoke())
@@ -300,21 +315,26 @@ class Pilula(tk.Canvas):
 
     def invoke(self):
         if self.comando:
+            registro.clique(self.texto)
             return self.comando()
 
 
 class Dica:
     """Texto que aparece ao parar o mouse em cima de um widget."""
 
-    def __init__(self, widget, texto, atraso=450):
+    def __init__(self, widget, texto, atraso=450, *, teclado=False):
         self.widget, self.texto, self.janela, self._espera = widget, texto, None, None
         self.atraso = atraso
         widget.bind('<Enter>', self._agendar, add='+')
         widget.bind('<Leave>', self._esconder, add='+')
         widget.bind('<Button-1>', self._esconder, add='+')
+        widget.bind('<Destroy>', self._esconder, add='+')
+        if teclado:
+            widget.bind('<FocusIn>', self._agendar, add='+')
+            widget.bind('<FocusOut>', self._esconder, add='+')
 
     def _agendar(self, _=None):
-        self._cancelar()
+        self._esconder()
         self._espera = self.widget.after(self.atraso, self._mostrar)
 
     def _cancelar(self):
@@ -333,7 +353,7 @@ class Dica:
         self.janela = tk.Toplevel(self.widget)
         self.janela.wm_overrideredirect(True)
         self.janela.configure(bg=c['borda'])
-        tk.Label(self.janela, text=texto, bg=c['sup'], fg=c['texto'], font=temas.fonte(9), justify='left',
+        icones.Rotulo(self.janela, text=texto, bg=c['sup'], fg=c['texto'], font=temas.fonte(9), justify='left',
                  padx=8, pady=5, wraplength=360).pack(padx=1, pady=1)
         x = self.widget.winfo_rootx() + 12
         y = self.widget.winfo_rooty() + self.widget.winfo_height() + 4
@@ -356,11 +376,15 @@ class AreaRolavel(ttk.Frame):
 
     _areas = []
 
-    def __init__(self, pai, largura=800, fundo=None, margem=32):
+    def __init__(self, pai, largura=800, fundo=None, margem=32, altura=None):
         super().__init__(pai)
         self.largura, self.margem = largura, margem
         fundo = fundo or temas.cor('fundo')
         self.canvas = tk.Canvas(self, bg=fundo, highlightthickness=0, bd=0)
+        if altura:
+            self.canvas.configure(height=altura)
+        if largura:
+            self.canvas.configure(width=largura + margem)
         self.barra = ttk.Scrollbar(self, orient='vertical', command=self.canvas.yview)
         self.canvas.configure(yscrollcommand=self._rolou)
         self.dentro = tk.Frame(self.canvas, bg=fundo)

@@ -6,25 +6,33 @@ Visual da 0.9.9: duas colunas. À esquerda, os passos em sequência (1 verifica�
 missões da história". Embaixo, o quadro "Precisa desfazer?" (sempre liberado).
 Os textos ficam em idiomas.py; as cores, em temas.py; as peças desenhadas, em componentes.py.
 """
+import ctypes
 import datetime
+import hashlib
+import math
 import os
 import random
 import sys
 import time
 import tkinter as tk
-from tkinter import filedialog, ttk
+from tkinter import filedialog, font as tkfont, ttk
 
 import atualizacao
 import avancar
 import componentes as comp
 import cotw_core as core
 import diagnostico
+import emergencia
 import envio
 import faixa_mapa
+import icones
 import idiomas
 import jogo
+import monitores
 import perfil
+import recado
 import registro
+import saudacoes
 import temas
 import voltar
 import zoeira
@@ -32,11 +40,11 @@ from idiomas import t
 from PIL import ImageTk
 from temas import px
 
-VERSAO = '1.0'
+VERSAO = '1.1.0'
 NOME_DO_PROGRAMA = 'MissionRewind'
 TITULO = 'Mission Rewind'
 AUTOR = 'Sheeerpha'
-PLATAFORMAS = ('Steam', 'Epic', 'Outra')  # 'Outra' só aparece se houver save de pasta desconhecida
+PLATAFORMAS = ('Steam', 'Epic', 'Microsoft Store', 'Outra')  # 'Outra' só aparece se houver save de pasta desconhecida
 
 # Links de doação. Deixe '' para o botão aparecer como "em breve".
 LINK_BUYMEACOFFEE = 'https://buymeacoffee.com/sheeerpha'
@@ -109,7 +117,7 @@ def rotulo(pai, texto='', estilo='texto', tamanho=10, negrito=False, fundo=None,
     opcoes.setdefault('anchor', 'w')
     opcoes.setdefault('padx', 0)
     opcoes.setdefault('pady', 0)
-    return tk.Label(pai, text=texto, bg=fundo or temas.cor('fundo'), fg=cor, bd=0,
+    return icones.Rotulo(pai, text=texto, bg=fundo or temas.cor('fundo'), fg=cor, bd=0,
                     font=temas.fonte(tamanho, 'bold') if negrito else temas.fonte(tamanho), **opcoes)
 
 
@@ -155,6 +163,7 @@ class Etapa:
         self.chip.eh_chip = True
         self.circulo = comp.Circulo(self.chip, n, fundo=self.sup, tam=px(22))
         self.circulo.grid(row=0, column=0, rowspan=2, padx=(0, px(9)))
+        self.nome = titulo
         self.titulo = rotulo(self.chip, titulo, 'fraco', 8, fundo=self.sup)
         self.titulo.grid(row=0, column=1, sticky='w')
         self.direita = tk.Frame(self.chip, bg=self.sup)    # linha do valor (o selo do save entra aqui)
@@ -164,8 +173,26 @@ class Etapa:
         self.cadeado = rotulo(self.chip, '🔒', 'fraquinho', 8, fundo=self.sup)
         self.corpo = tk.Frame(detalhe, bg=self.sup)
         self.estado = None
-        for w in (self.chip, self.circulo, self.titulo, self.direita, self.valor):
-            w.bind('<Button-1>', lambda e: ao_clicar(self), add='+')
+        self._ao_clicar = ao_clicar
+        self.ligar_clique()
+        # selos que entram depois (MAIS RECENTE, nível...) também precisam aceitar o clique:
+        # ao passar o mouse no passo, liga o que ainda não foi ligado
+        self.chip.bind('<Enter>', lambda e: self.ligar_clique(), add='+')
+
+    def ligar_clique(self):
+        """O passo inteiro é clicável: o quadro e tudo o que está dentro dele."""
+        pendentes = [self.chip]
+        while pendentes:
+            w = pendentes.pop()
+            pendentes.extend(w.winfo_children())
+            if getattr(w, '_clique_do_passo', False):
+                continue
+            w._clique_do_passo = True
+            w.bind('<Button-1>', lambda e: self._ao_clicar(self), add='+')
+            try:
+                w.configure(cursor='hand2')
+            except tk.TclError:
+                pass
 
     def mostrar_valor(self, texto, cor=None):
         self.valor.config(text=texto, fg=cor or temas.cor('texto'))
@@ -220,7 +247,7 @@ class CampoBusca(tk.Frame):
         c = temas.CORES[temas.atual()]
         fundo = c['sup2']
         super().__init__(pai, bg=fundo, highlightbackground=c['borda'], highlightthickness=1)
-        tk.Label(self, text='🔍', bg=fundo, fg=c['fraco'], font=temas.fonte(9), bd=0).pack(
+        icones.Rotulo(self, text='🔍', bg=fundo, fg=c['fraco'], font=temas.fonte(9), bd=0).pack(
             side='left', padx=(px(8), px(4)))
         self.var = tk.StringVar()
         self.exemplo, self.ao_mudar, self.vazio = exemplo, ao_mudar, True
@@ -259,11 +286,11 @@ class App(tk.Tk):
             self.iconbitmap(default=caminho_recurso('icone.ico'))   # ícone de todas as janelas
         except tk.TclError:
             pass
-        larg = min(px(1300), self.winfo_screenwidth() - px(40))
-        alt = min(px(960), self.winfo_screenheight() - px(90))
+        larg = min(px(1400), self.winfo_screenwidth() - px(40))
+        alt = min(px(1000), self.winfo_screenheight() - px(90))
         self.withdraw()                 # só aparece depois de montada e no lugar (sem "pular" na tela)
         self.geometry(_no_centro_da_tela(self, larg, alt))
-        self.minsize(min(px(980), larg), min(px(620), alt))
+        self._minimo_para_o_texto()
         self.raiz = core.pasta_do_programa_padrao()
         self.saves = []
         self.save_atual = None
@@ -280,11 +307,10 @@ class App(tk.Tk):
         self.backup_velho_aceito = False  # "Continuar com o backup de X dias" no passo 3
         self.modo = 'resetar'            # passo 5: 'resetar' (tudo) ou 'voltar' (missões da história)
         self.foco = None                 # mapa mostrado no painel (chave)
-        self.n_voltar = 1
+        self.n_voltar = 0
         self.modo_escolhido = False
         self.quantidade_escolhida = False   # mexeu na linha do tempo do "Voltar missões" (pulso)      # já clicou em "Resetar tudo" ou "Voltar missões" nesta abertura
-        self._modos_mostrado = False     # tutorial "Resetar tudo × Voltar missões" já abriu nesta abertura
-        self._modos_agendado = False
+        self.recuperacoes_pendentes = []
         self.avisos_discretos = []       # avisos que não atrapalham (limpeza de backups, sobras...)
         self.onedrive_fechado = None     # caminho do OneDrive, se a verificação o fechou (para reabrir)
         self.trocar_aberto = False       # painel "Trocar" (plataforma e save) aberto
@@ -310,6 +336,8 @@ class App(tk.Tk):
             self._ajustar_tamanho_da_janela()
         self.bind('<FocusIn>', self._ao_voltar_para_a_janela, add='+')
         self.bind_all('<Button-1>', self._contar_cliques, add='+')
+        for classe in ('TCheckbutton', 'TRadiobutton'):
+            self.bind_class(classe, '<ButtonRelease-1>', self._anotar_opcao, add='+')
         self._digitado = ''
         self.bind_all('<KeyPress>', self._digitou, add='+')
         self.protocol('WM_DELETE_WINDOW', self.ao_fechar)
@@ -319,14 +347,37 @@ class App(tk.Tk):
     # A janela principal aparece sozinha ao abrir (os testes desligam isto e chamam deiconify).
     aparecer_ao_abrir = True
 
+    # Monitor, posição, tamanho e maximizado ficam guardados (os testes desligam isto).
+    lembrar_janela = True
+
+    def _guardar_lugar(self):
+        """Ao fechar: guarda onde a janela estava, por monitor."""
+        if not self.lembrar_janela or not self.winfo_viewable():
+            return
+        maximizado = self.state() == 'zoomed'
+        monitor = monitores.do_ponto(self.winfo_rootx() + self.winfo_width() // 2,
+                                     self.winfo_rooty() + self.winfo_height() // 2)
+        if monitor is None:
+            return
+        salvo = idiomas.ler_config().get('janela')
+        salvo = salvo if isinstance(salvo, dict) else {}
+        por_monitor = dict(salvo.get('monitores') or {})
+        if not maximizado:
+            por_monitor[monitor['nome']] = [self.winfo_width(), self.winfo_height(), self.winfo_x(), self.winfo_y()]
+        idiomas.salvar_config(janela={'ultimo': monitor['nome'], 'maximizado': maximizado, 'monitores': por_monitor})
+
     def _mostrar_no_centro(self):
-        """Mostra a janela principal já montada, no meio da tela do Windows."""
+        """Mostra a janela principal já montada: onde estava da última vez ou no meio da tela."""
         if not self.aparecer_ao_abrir:
             return
         try:
             self.update_idletasks()
-            self.geometry(_no_centro_da_tela(self, self.winfo_width(), self.winfo_height()))
+            lugar, maximizado = monitores.escolher(idiomas.ler_config().get('janela')) if self.lembrar_janela \
+                else (None, False)
+            self.geometry(lugar or _no_centro_da_tela(self, self.winfo_width(), self.winfo_height()))
             self.deiconify()
+            if maximizado:
+                self.state('zoomed')
             # pinta a janela já (a verificação, que demora meio segundo, vem logo depois); sem
             # isso a janela ficava um tempo em branco, parecendo pesada
             self.update_idletasks()
@@ -336,16 +387,21 @@ class App(tk.Tk):
 
     def report_callback_exception(self, tipo, erro, tb):
         """Qualquer erro inesperado num botão vai para o log (e aparece na janela de erro)."""
-        registro.log_erro('Erro inesperado na janela', erro)
+        registro.log_erro(t('texto_cotw_app_340'), erro)
         try:
-            self.mostrar_erro(erro, 'Erro inesperado')
+            self.mostrar_erro(erro, t('texto_cotw_app_342'))
         except Exception:
             super().report_callback_exception(tipo, erro, tb)
 
     def destroy(self):
-        for a in self._agendados:
+        try:
+            self._guardar_lugar()
+        except (tk.TclError, OSError, AttributeError):
+            pass
+        self.balao.fechar()
+        for tarefa in self.tk.call('after', 'info'):
             try:
-                self.after_cancel(a)
+                self.tk.call('after', 'cancel', tarefa)
             except tk.TclError:
                 pass
         super().destroy()
@@ -355,6 +411,15 @@ class App(tk.Tk):
             import instancia
             instancia.registrar_janela(self)
         self.verificar_permissao()
+        operacoes = self.operacoes_pendentes()
+        if self.recuperar_ao_abrir and not self.bloqueado and operacoes is not None:
+            recuperadas, pendentes = core.recuperar_restauracoes_interrompidas(
+                core.pastas_documentos(), self.saves_manuais, ignorar={op['alvo'] for op in operacoes})
+            if recuperadas:
+                self.avisos_discretos.append(t('rest_recuperada_ao_abrir'))
+            if pendentes:
+                self.recuperacoes_pendentes = pendentes
+                self.mostrar_recuperacao_pendente()
         self.procurar_saves()
         self.arrumar_ao_abrir()
         self.verificar_agora()
@@ -364,14 +429,23 @@ class App(tk.Tk):
         if self.ler_nomes_do_jogo:
             self.carregar_nomes()
         self._anotar_abertura()
+        if self.recado_ao_abrir and not self.primeira_abertura:
+            self._consulta_recado = recado.Consulta()
+            self._esperar_recado(1200)
         self._agendar_brilho()
         if self.pulso_ligado:
             self.pulso.ligar()
-        self._agendados.append(self.after(300, self.mostrar_boas_vindas))
+        self.mostrar_recuperacao_pendente()
+        if operacoes or self.recuperacoes_pendentes:
+            self._agendados.append(self.after(200, self.abrir_recuperacao_pendente))
+            self._agendados.append(self.after(800, self._fim_da_abertura))
+        else:
+            self._agendados.append(self.after(300, self.mostrar_boas_vindas))
         self._agendados.append(self.after(900, self.balao_ao_abrir))
 
     # Consulta de versão nova no GitHub ao abrir (os testes desligam isto).
     verificar_atualizacao_ao_abrir = True
+    recuperar_ao_abrir = True
     # Guarda esta janela como "a aberta", para a segunda abertura trazê-la (os testes desligam isto).
     registrar_como_unica = True
     # Nomes das missões lidos do jogo instalado (os testes desligam isto).
@@ -381,7 +455,7 @@ class App(tk.Tk):
         if self._consulta.pronto:
             self.mostrar_atualizacao(self._consulta.resultado)
             if self.atualizacao:
-                self._janela_atualizacao_quando_livre(240)
+                self._janela_atualizacao_quando_livre(1200)
         elif vezes > 0:
             self._agendados.append(self.after(500, lambda: self._esperar_consulta(vezes - 1)))
 
@@ -405,9 +479,35 @@ class App(tk.Tk):
         if self.atualizacao and not any(isinstance(w, JanelaAtualizacao) for w in self.winfo_children()):
             JanelaAtualizacao(self, self.atualizacao)
 
+    # Recado do Sherpa lido do GitHub ao abrir (os testes desligam isto).
+    recado_ao_abrir = True
+
+    def _esperar_recado(self, vezes):
+        """Entrega o recado uma vez, quando as janelas da abertura e da atualização tiverem fechado."""
+        consulta = getattr(self, '_consulta', None)
+        ocupado = (self.abrindo or self.janela_na_frente() or not self._consulta_recado.pronto
+                   or (consulta is not None and not consulta.pronto))
+        if ocupado:
+            if vezes > 0:
+                self._agendados.append(self.after(500, lambda: self._esperar_recado(vezes - 1)))
+            return
+        item = recado.para_entregar(self._consulta_recado.resultado)
+        if item is not None:
+            recado.anotar_entregue(item)
+            self._atualizar_botao_recado()
+            JanelaSherpa(self, item)
+
+    def _atualizar_botao_recado(self):
+        self.bt_recado.state(['!disabled'] if recado.ultimo() else ['disabled'])
+
+    def rever_recado(self):
+        item = recado.ultimo()
+        if item is not None:
+            JanelaSherpa(self, item)
+
     def _janela_atualizacao_quando_livre(self, vezes):
         """Abre a janela de versão nova quando as outras (aviso, verificação...) tiverem fechado."""
-        if any(isinstance(w, Janela) for w in self.winfo_children()):
+        if self.abrindo or any(isinstance(w, Janela) for w in self.winfo_children()):
             if vezes > 0:
                 self._agendados.append(self.after(500, lambda: self._janela_atualizacao_quando_livre(vezes - 1)))
             return
@@ -461,62 +561,102 @@ class App(tk.Tk):
     # Os balões aparecem sozinhos (os testes podem desligar).
     baloes_ligados = True
 
-    def falar(self, fala, livre=False, vezes=80, perto=None, acima=False):
-        """Mostra a mensagem no balão, PERTO de onde a pessoa está mexendo: `perto` (um widget) ou,
-        sem ele, o último lugar clicado na janela. livre=True espera as outras janelas fecharem."""
-        if fala is None or not self.baloes_ligados:
+    def falar(self, fala, livre=False, perto=None, acima=False, janela=None):
+        """Mostra a mensagem. Com uma janela na frente, ela aparece dentro dessa janela (livre=True:
+        espera a janela fechar). Sem janela, vai para o balão em cima do nome do programa.
+        Resposta a um clique tira da tela um recado comum; os importantes e os achados terminam antes."""
+        if fala is None or not self.baloes_ligados or getattr(self, 'sem_baloes', False):
             return
-        perto = getattr(perto, 'chip', perto)        # passo da faixa: aponta para o chip dele
-        if perto is None:
-            perto = self._lugar_da_acao()
-        perto = _linha_do_mapa(perto)
-        menu = getattr(self, 'menu_config', None)
-        if menu is not None and _dentro_de(perto, menu):
-            perto = menu                     # opção do menu ⚙: o balão fica ao lado do menu inteiro
-        # com qualquer janela aberta na frente, o balão espera (senão fica escondido atrás dela)
-        # recado que estava esperando (livre=True) não tira outro balão da tela: espera ele acabar
-        # (antes, na abertura, dois saíam juntos e o primeiro só piscava)
-        ocupado = livre and getattr(self.balao, 'janela', None) is not None
-        if self.janela_na_frente() or getattr(self, 'abrindo', False) or ocupado:
-            if vezes > 0:
-                self._agendados.append(self.after(500, lambda: self.falar(fala, True, vezes - 1, perto, acima)))
+        if fala.estilo == 'dica' and fala.codigo and not self.uma_vez(f'dica_{fala.codigo}'):
             return
-        if fala.estilo == 'raro' and fala.codigo in zoeira.TODOS_RAROS and not getattr(fala, 'selo', None):
+        if not self.zoeira.piada_liberada(fala):
+            return
+        if fala.estilo == 'raro':
             self._preparar_raro(fala)
+        frente = janela if janela is not None else self.janela_da_frente()
+        if frente is not None and not livre:
+            self.falar_na_janela(frente, fala)
+            return
+        fila = self.balao.fila
+        if livre or (self.balao.aberto() and _nivel(self.balao.fala) != 'comum'):
+            fila.append(fala)
+        else:
+            fila.insert(0, fala)
+            if self.balao.aberto():
+                self.balao.fechar()
+        self.soltar_fila()
+
+    def soltar_fila(self):
+        """Mostra o próximo recado quando a janela principal estiver livre."""
+        fila = self.balao.fila
+        if not fila:
+            return
+        if getattr(self, 'abrindo', False) or self.janela_da_frente() is not None or self.balao.aberto():
+            if not self.balao.aberto() and not getattr(self, '_fila_agendada', False):
+                self._fila_agendada = True
+                self._agendados.append(self.after(500, self._tentar_fila))
+            return
+        fala = fila.pop(0)
+        depois = getattr(fala, 'depois', None)
+        if depois is not None:
+            fila.insert(0, depois)
         try:
-            self.balao.mostrar(fala, perto, acima=acima)
+            self.balao.mostrar(fala)
         except tk.TclError:
             pass
 
-    def janela_na_frente(self):
-        try:
-            return any(isinstance(w, Janela) and w.winfo_exists() for w in self.winfo_children())
-        except tk.TclError:
-            return False
+    def _tentar_fila(self):
+        self._fila_agendada = False
+        self.soltar_fila()
 
-    def _lugar_da_acao(self):
-        """Onde a pessoa acabou de mexer: o último clique (até 3 s atrás) na janela principal; com o
-        menu de configurações aberto, o menu."""
-        w, quando = getattr(self, '_ultimo_clique', (None, 0))
-        if w is not None and time.monotonic() - quando < 3.0 and _visivel(w):
-            return w
-        if _visivel(getattr(self, 'menu_config', None)):
-            return self.menu_config
+    def falar_na_janela(self, janela, fala):
+        """Caixa colorida embaixo, dentro da janela em que a pessoa está."""
+        try:
+            antiga = getattr(janela, 'caixa_fala', None)
+            if antiga is not None and antiga.winfo_exists():
+                antiga.destroy()
+            janela.update_idletasks()
+            largura = max(px(300), (janela.winfo_width() if janela.winfo_ismapped() else janela.winfo_reqwidth())
+                          - px(36))
+            caixa = CaixaDeFala(janela, fala, largura)
+            filhos = janela.pack_slaves()
+            opcoes = {'before': filhos[0]} if filhos else {}
+            caixa.pack(side='bottom', fill='x', padx=px(16), pady=(0, px(12)), **opcoes)
+            janela.caixa_fala = caixa
+            if getattr(janela, '_tamanho_pedido', None) and janela.winfo_ismapped():
+                janela.update_idletasks()
+                alto = min(janela.winfo_height() + caixa.winfo_reqheight() + px(12), self.winfo_height())
+                janela.geometry(f'{janela.winfo_width()}x{alto}')
+        except tk.TclError:
+            pass
+
+    def janela_da_frente(self):
+        """A janela interna que está na frente da principal (ou None)."""
+        try:
+            abertas = [w for w in self.winfo_children() if isinstance(w, Janela) and w.winfo_exists()]
+            while abertas:
+                filhas = [w for w in abertas[-1].winfo_children() if isinstance(w, Janela) and w.winfo_exists()]
+                if not filhas:
+                    return abertas[-1]
+                abertas = filhas
+        except tk.TclError:
+            pass
         return None
 
+    def janela_na_frente(self):
+        return self.janela_da_frente() is not None
+
     def _preparar_raro(self, fala):
-        """Guarda o achado na coleção, põe o selo "Novo · n de 16" e, no primeiro, explica o que é."""
-        novo = zoeira.anotar_achado(fala.codigo)
+        """Põe o selo "Novo · n de 18" e, no primeiro achado, explica o que é."""
+        if getattr(fala, 'selo', None):
+            return
         n, total = len(zoeira.achados()), len(zoeira.TODOS_RAROS)
-        selo = t('balao_n_de', n=n, total=total)
-        fala.selo = (t('balao_novo') + ' · ' + selo) if novo else selo
+        fala.selo = t('balao_novo') + ' · ' + t('balao_n_de', n=n, total=total)
         fala.colecao = True
-        if novo and n == 1:
+        if n == 1:
             texto = self.zoeira.texto('Q01', n=n, total=total)
             if texto:
-                dica = zoeira.Fala('Q01', texto, 'dica')
-                dica.rotulo = t('balao_psiu')
-                self.balao.depois = dica
+                fala.depois = zoeira.Fala('Q01', texto, 'comum')
 
     def uma_vez(self, nome):
         """True só na primeira vez nesta abertura (para mensagens que não podem repetir)."""
@@ -533,19 +673,32 @@ class App(tk.Tk):
         try:
             ultima = datetime.date.fromisoformat(cfg.get('ultima_abertura', ''))
             self.dias_sem_abrir = (hoje - ultima).days
+            self.abriu_hoje = ultima == hoje
         except ValueError:
-            self.dias_sem_abrir = 0
+            self.dias_sem_abrir, self.abriu_hoje = 0, False
+        agora = time.time()
+        horas = [h for h in cfg.get('aberturas_recentes') or [] if isinstance(h, (int, float))]
+        self.segundos_das_aberturas = [agora - h for h in horas]
         antes = cfg.get('ultima_versao')
         self.versao_nova = VERSAO.split(' ')[0] if antes and antes != VERSAO else None
         self.onde_canal = None if self.primeira_abertura else self.zoeira.onde_vai_o_canal()
         if self.primeira_abertura:
             idiomas.salvar_config(aberturas=1)
         self.canal_no_fechar = self.onde_canal == 'fechar'
-        idiomas.salvar_config(ultima_abertura=hoje.isoformat(), ultima_versao=VERSAO)
+        idiomas.salvar_config(ultima_abertura=hoje.isoformat(), ultima_versao=VERSAO,
+                              aberturas_recentes=horas[-4:] + [agora])
+
+    def saudacao(self):
+        """Título e frase da janela "Voltou!". O recado do canal que perdeu a vez fica para a próxima abertura."""
+        canal = self.onde_canal == 'abrir' or bool(idiomas.ler_config().get('canal_pendente'))
+        fala = saudacoes.escolher(self.zoeira, zoeira.ligada(), dias=self.dias_sem_abrir,
+                                  segundos=self.segundos_das_aberturas, mesmo_dia=self.abriu_hoje, canal=canal)
+        idiomas.salvar_config(canal_pendente=canal and not fala.canal and zoeira.ligada())
+        return fala
 
     def balao_ao_abrir(self):
         """Um balão por abertura (menos na primeira): versão nova, recado do canal ou o baralho."""
-        if getattr(self, 'primeira_abertura', True):
+        if getattr(self, 'primeira_abertura', True) or self.mostrar_aviso_ao_abrir:
             return
         if self.onde_canal == 'abrir' and not self.versao_nova:
             fala = self.zoeira.canal() or self.zoeira.ao_abrir(dias_sem_abrir=self.dias_sem_abrir)
@@ -563,10 +716,36 @@ class App(tk.Tk):
         except (AttributeError, tk.TclError):
             return
         agora = time.monotonic()
-        self._ultimo_clique = (evento.widget, agora)
+        if self._clicavel(evento.widget):        # só vale fora dos botões
+            self._cliques = []
+            return
         self._cliques = [c for c in self._cliques if agora - c < 1.0] + [agora]
-        if len(self._cliques) >= 3 and self.uma_vez('cliques'):
-            self.falar(self.zoeira.cliques_rapidos())
+        if len(self._cliques) >= 3:
+            self._cliques = []
+            self.revelar_achado('R14')
+
+    @staticmethod
+    def _clicavel(w):
+        """O clique caiu num botão, link, campo, lista ou qualquer coisa que responde a clique?"""
+        while w is not None and not isinstance(w, tk.Tk):
+            if isinstance(w, (ttk.Button, ttk.Checkbutton, ttk.Radiobutton, ttk.Combobox, ttk.Scrollbar, ttk.Treeview,
+                              tk.Entry, tk.Text, comp.Pilula, comp.Link, LinhaMapa)) or getattr(w, 'eh_chip', False):
+                return True
+            try:
+                if str(w.cget('cursor')) not in ('', 'arrow'):
+                    return True
+            except (tk.TclError, AttributeError):
+                pass
+            w = getattr(w, 'master', None)
+        return False
+
+    @staticmethod
+    def _anotar_opcao(evento):
+        """Log: caixinha ou opção clicada (só o nome dela)."""
+        try:
+            registro.log(f'Opção: {evento.widget.cget("text")[:80]}')
+        except tk.TclError:
+            pass
 
     def passar_no_coracao(self, dentro):
         """♥ do rodapé: pulsa maior e caem coraçõezinhos enquanto o mouse está em cima."""
@@ -609,20 +788,23 @@ class App(tk.Tk):
             self.abrir_modo_dev()
 
     def abrir_modo_dev(self):
+        # vale também no .exe (instalador e portátil): um amigo testa por ele
         if self.save_atual is None or any(isinstance(w, JanelaDev) for w in self.winfo_children()):
             return
-        registro.log('Modo dev aberto.')
+        registro.log(t('texto_cotw_app_629'))
         JanelaDev(self)
 
-    def avancar_missoes(self, chave, n, parent=None):
+    def avancar_missoes(self, chave, n, parent=None, *, secundarias=False, experimental=False, voltar_dev=False):
         """Modo dev: conclui as próximas n missões da história do mapa (com backup antes)."""
         if not self._pode_alterar(parent):
             return False
         try:
             self.dados_save = core.Save.abrir(self.save_atual.arquivo)
-            b = avancar.avancar_missoes(self.save_atual, chave, n, self.raiz)
+            operacao = avancar.desfazer_progresso if voltar_dev else avancar.avancar_missoes
+            opcoes = {} if voltar_dev else {'experimental': experimental}
+            b = operacao(self.save_atual, chave, n, self.raiz, secundarias=secundarias, **opcoes)
         except (OSError, core.ErroSave) as e:
-            self.mostrar_erro(e, 'Avançar missões (modo dev)', prefixo='nao_foi_possivel_voltar')
+            self.mostrar_erro(e, t('texto_cotw_app_642'), prefixo='nao_foi_possivel_voltar')
             self.recarregar()
             return False
         self.mexeu_nesta_abertura = True
@@ -630,10 +812,21 @@ class App(tk.Tk):
         self.avisar_resultado(b)
         return True
 
-    def abrir_hall(self):
+    def abrir_hall(self, codigo=None):
         self._no_coracao = False
-        if not any(isinstance(w, JanelaHall) for w in self.winfo_children()):
-            JanelaHall(self)
+        janela = next((w for w in self.winfo_children() if isinstance(w, JanelaHall)), None)
+        if janela is None:
+            janela = JanelaHall(self)
+        if codigo in janela.achados and codigo not in janela.textos_abertos:
+            janela.abrir_achado(codigo)
+
+    def revelar_achado(self, *codigos, livre=False):
+        """Mostra os achados novos desta ação (todos juntos na mesma caixa). True se havia algum."""
+        fala = self.zoeira.achar(*codigos)
+        if fala is None:
+            return False
+        self.falar(fala, livre=livre)
+        return True
 
     # A janela "ao fechar" aparece (os testes desligam isto).
     janela_ao_fechar = True
@@ -685,19 +878,63 @@ class App(tk.Tk):
         """Guarda sobras de restaurações anteriores e aplica os limites de backups.
         Nada disso bloqueia o programa: o que não der certo vira um aviso discreto."""
         self.avisos_discretos = []
-        if self.save_atual is None or self.bloqueado:
+        if (self.save_atual is None or self.bloqueado or self.operacao_bloqueia(self.save_atual)):
             self.mostrar_avisos_discretos()
+            self.fazer_emergencia()
             return
         for r in core.recolher_sobras(self.save_atual, self.raiz):
             if r.situacao in ('guardada', 'copiada'):
                 self.avisos_discretos.append(t('aviso_sobra_guardada', titulo=core.titulo_do_backup_save('sobra')))
             elif r.situacao == 'falhou':
                 self.avisos_discretos.append(t('aviso_sobra_falhou'))
+        try:
+            core.limpar_restos_de_operacoes(self.raiz)
+        except OSError as erro:
+            registro.log_erro('Limpeza das sobras', erro)
         falhas = core.limpar_excesso_de_backups(self.save_atual, self.raiz)
         if falhas:
             self.avisos_discretos.append(t('aviso_limpeza_falhou', n=len(falhas)))
         self.mostrar_avisos_discretos()
         self.recarregar()
+        self.fazer_emergencia()
+
+    # Cópia automática do Botão de Emergência (os testes desligam isto).
+    emergencia_ao_abrir = True
+    _emergencia = None                # a tarefa que copia em segundo plano
+    emergencia_feitas, emergencia_erros = (), ()
+
+    def fazer_emergencia(self):
+        """Primeiro uso, versão nova do programa ou cópia protegida com mais de 30 dias: copia em segundo
+        plano. Com o Windows barrando a gravação, espera a liberação."""
+        if (not self.emergencia_ao_abrir or self.bloqueado or not self.saves
+                or (self._emergencia is not None and self._emergencia.is_alive())):
+            return
+        saves, raiz = [s for s in self.saves if not self.operacao_bloqueia(s)], self.raiz
+
+        def rodar():
+            self.emergencia_feitas, self.emergencia_erros = emergencia.garantir(saves, raiz, VERSAO)
+
+        import threading
+        self._emergencia = threading.Thread(target=rodar, daemon=True)
+        self._emergencia.start()
+
+    def esperar_emergencia(self):
+        """Nada mexe no save enquanto a cópia de emergência não termina."""
+        if self._emergencia is not None and self._emergencia.is_alive():
+            self.config(cursor='watch')
+            self.update_idletasks()
+            self._emergencia.join()
+            self.config(cursor='')
+
+    def emergencia_pronta(self):
+        """True: já existe cópia de emergência de todos os saves achados."""
+        self.esperar_emergencia()
+        return bool(self.saves) and all(emergencia.listar(s, self.raiz) for s in self.saves)
+
+    def abrir_emergencia(self):
+        self.esperar_emergencia()
+        if not any(isinstance(w, JanelaEmergencia) for w in self.winfo_children()):
+            JanelaEmergencia(self)
 
     # O aviso "Antes de começar" aparece toda vez que o programa abre (os testes desligam isto).
     mostrar_aviso_ao_abrir = True
@@ -708,7 +945,8 @@ class App(tk.Tk):
         if any(isinstance(w, (JanelaAviso, JanelaIntro, JanelaVerificacao)) for w in self.winfo_children()):
             return  # já está aberta
         if self.mostrar_aviso_ao_abrir:
-            JanelaAviso(self, depois=self._depois_do_aviso)
+            primeira = idiomas.ler_config().get('aviso_visto') != VERSAO
+            JanelaAviso(self, depois=self._depois_do_aviso, primeira_vez=primeira)
         else:
             self._depois_do_aviso()
 
@@ -738,19 +976,6 @@ class App(tk.Tk):
             self._agendados.append(self.after(500, self._fim_da_abertura))
             return
         self.abrindo = False
-
-    def _modos_se_preciso(self):
-        """Tutorial "Resetar tudo × Voltar missões": só na primeira vez em que o mapa é liberado."""
-        if self._modos_mostrado or not self.tutoriais_automaticos or not JanelaModos.mostrar_sozinho():
-            self._modos_agendado = False
-            return
-        if any(isinstance(w, Janela) for w in self.winfo_children()):
-            self._agendados.append(self.after(800, self._modos_se_preciso))   # espera a outra janela fechar
-            return
-        self._modos_agendado = False
-        if self.liberado(4):
-            self._modos_mostrado = True
-            self.mostrar_modos()
 
     def _desfazer_depois_da_mudanca(self, janela_pronto=None):
         """Tutorial "Como desfazer": depois da primeira mudança (após a tela "Pronto!")."""
@@ -784,6 +1009,7 @@ class App(tk.Tk):
         fraquinho = temas.cor('fraquinho')
         self.credito = rotulo(centro, t('credito', autor=AUTOR, versao=VERSAO), 'fraquinho', 9)
         self.credito.pack(side='left')
+        comp.Dica(self.credito, mensagem_fixa('O12'))
         if LINK_GITHUB:
             self.link_github = comp.Link(centro, 'GitHub', lambda: abrir_link(LINK_GITHUB), tamanho=9,
                                          cor=fraquinho)
@@ -813,29 +1039,33 @@ class App(tk.Tk):
 
         # Topo: ícone, nome e Ajuda · Configurações · Sobre
         topo = ttk.Frame(self)
-        topo.pack(fill='x', padx=px(26), pady=(px(14), px(10)))
+        topo.pack(fill='x', padx=px(26), pady=(px(20), px(16)))
+        self.cabecalho_balao = ttk.Frame(topo)
+        self.cabecalho_balao.pack(side='left', fill='both', expand=True)
         self.logo = self._imagem_do_icone(px(40))
         if self.logo is not None:
-            tk.Label(topo, image=self.logo, bg=temas.cor('fundo'), bd=0).pack(side='left', padx=(0, px(12)))
-        nome = ttk.Frame(topo)
+            icones.Rotulo(self.cabecalho_balao, image=self.logo, bg=temas.cor('fundo'), bd=0).pack(side='left', padx=(0, px(12)))
+        nome = ttk.Frame(self.cabecalho_balao)
         nome.pack(side='left', fill='x', expand=True)
         rotulo(nome, t('cabecalho'), negrito=True, tamanho=16).pack(anchor='w')
-        # frase do app embaixo do nome (é longa: quebra a linha antes dos botões da direita)
-        self.subtitulo = rotulo(nome, t('subtitulo'), 'fraquinho', 9, wraplength=px(560), justify='left')
+        # O subtítulo quebra antes dos controles de ajuda e configurações.
+        self.subtitulo = rotulo(nome, t('subtitulo'), 'fraco', 10, wraplength=px(560), justify='left')
         self.subtitulo.pack(anchor='w')
-        util = ttk.Frame(topo)
+        util = self.controles_topo = ttk.Frame(topo)
         util.pack(side='right')
         # "Como usar" em destaque (pílula verde); Configurações e Sobre mais discretos
         self.bt_ajuda = comp.Pilula(util, t('link_como_usar'), self.mostrar_intro, icone='?', tom='destaque')
         self.bt_config = comp.Link(util, '⚙ ' + t('bt_configuracoes'), self.alternar_config, sublinhado=False)
         self.bt_sobre = comp.Link(util, 'ⓘ ' + t('bt_sobre'), lambda: JanelaSobre(self), sublinhado=False)
         for w in (self.bt_ajuda, self.bt_config, self.bt_sobre):
-            w.pack(side='left', padx=(px(22), 0))
+            w.pack(side='left', padx=(px(12), 0))
+        topo.bind('<Configure>', lambda e: self.subtitulo.configure(
+            wraplength=max(px(140), min(px(560), e.width - util.winfo_reqwidth() - px(60)))))
         self._montar_config()
 
         # Avisos de largura total: versão nova, avisos discretos e a faixa do Windows Defender
         self.avisos = ttk.Frame(self)
-        self.avisos.pack(fill='x', padx=px(26))
+        self.avisos.pack(fill='x', padx=px(26), before=topo)
         self.faixa_update = tk.Frame(self.avisos, bg=c['destaque_suave'], highlightbackground=c['destaque'],
                                      highlightthickness=1)
         self.update_texto = rotulo(self.faixa_update, '', 'destaque', 10, negrito=True, fundo=c['destaque_suave'])
@@ -848,8 +1078,11 @@ class App(tk.Tk):
         self.link_baixar.pack(side='right', padx=px(6))
         self.aviso_discreto = rotulo(self.avisos, '', 'aviso', 9, justify='left', anchor='w', wraplength=px(1000))
         self._montar_faixa(self.avisos)
+        self.bt_recuperar_pendente = icones.Botao(self.avisos, text=t('rest_recuperar_copia'),
+                                                command=self.abrir_recuperacao_pendente)
         self.fim_avisos = ttk.Frame(self.avisos)
         self.fim_avisos.pack(fill='x')
+        self.mostrar_recuperacao_pendente()
 
         # Faixa dos passos: Verificação · Seu save · Backup completo (e "Trocar save")
         sup = c['sup']
@@ -859,6 +1092,9 @@ class App(tk.Tk):
         linha.pack(fill='x', padx=px(16), pady=px(10))
         self.detalhe = tk.Frame(self.faixa_passos, bg=sup)    # conteúdo do passo aberto
         tk.Frame(self.detalhe, bg=c['borda'], height=1).pack(fill='x')
+        self.bt_recolher = comp.Link(self.detalhe, '▴ ' + t('recolher'), self.recolher_etapa, fundo=sup, tamanho=9,
+                                     sublinhado=False)
+        self.bt_recolher.place(relx=1.0, rely=1.0, anchor='se', x=-px(14), y=-px(9))
         self.etapa_aberta = None
         self.cartoes = []
         for i, (titulo, montar) in enumerate(((t('p1_titulo'), self._passo_verificacao),
@@ -876,7 +1112,7 @@ class App(tk.Tk):
         # Corpo: mapas à esquerda, painel do mapa à direita
         corpo = ttk.Frame(self)
         corpo.pack(fill='both', expand=True, padx=px(26))
-        corpo.columnconfigure(0, minsize=int(px(390) * (1 + (temas.TEXTO - 1) * 0.9)))
+        corpo.columnconfigure(0, minsize=int(px(450) * (1 + (temas.TEXTO - 1) * 0.9)))
         corpo.columnconfigure(1, weight=1)
         corpo.rowconfigure(0, weight=1)
         cartao_mapas = Cartao(corpo, t('mapas_titulo'))
@@ -902,11 +1138,22 @@ class App(tk.Tk):
         c = temas.CORES[temas.atual()]
         sup = c['sup']
         self.menu_config = tk.Frame(self, bg=sup, highlightbackground=c['borda'], highlightthickness=1)
-        grade = tk.Frame(self.menu_config, bg=sup)
+        # com letra grande ou janela baixa, o menu rola
+        self.rolagem_config = comp.AreaRolavel(self.menu_config, largura=None, fundo=sup, margem=0)
+        self.rolagem_config.pack(fill='both', expand=True)
+        grade = tk.Frame(self.rolagem_config.dentro, bg=sup)
         grade.pack(padx=px(16), pady=px(12))
+
+        def destacar_seletor(seletor):
+            seletor.configure(highlightthickness=1, highlightbackground=c['borda'],
+                              highlightcolor=c['destaque'], padx=px(6), pady=px(3), takefocus=True)
+            seletor.bind('<Return>', lambda e: seletor.invoke())
+            seletor.bind('<space>', lambda e: seletor.invoke())
+
         rotulo(grade, t('cfg_idioma'), 'fraco', 9, fundo=sup).grid(row=0, column=0, sticky='w', pady=px(4))
         self.combo_idioma = comp.SeletorIdioma(grade, idiomas.IDIOMAS, idiomas.atual(), self._escolher_idioma,
                                                fundo=sup)
+        destacar_seletor(self.combo_idioma)
         self.combo_idioma.grid(row=0, column=1, sticky='w', padx=(px(16), 0))
         # Aparência: estilo (Prancheta, Lodge, Rewind, Diário) e tema claro/escuro
         rotulo(grade, t('cfg_aparencia'), 'fraco', 9, fundo=sup).grid(row=1, column=0, sticky='nw', pady=px(4))
@@ -916,10 +1163,11 @@ class App(tk.Tk):
         linha_ap.pack(anchor='w')
         self.seletor_estilo = comp.SeletorIdioma(
             linha_ap, {k: t('estilo_' + k) for k in temas.ESTILOS}, temas.estilo(), self.mudar_estilo, fundo=sup)
+        destacar_seletor(self.seletor_estilo)
         if len(temas.ESTILOS) > 1:          # com um estilo só, não há o que escolher
             self.seletor_estilo.pack(side='left', padx=(0, px(14)))
-        self.bt_tema = comp.Link(linha_ap, t('bt_tema_claro') if temas.atual() == 'escuro' else t('bt_tema_escuro'),
-                                 self.alternar_tema, sublinhado=False, fundo=sup)
+        self.bt_tema = icones.Botao(linha_ap, text=t('bt_tema_claro') if temas.atual() == 'escuro' else t('bt_tema_escuro'),
+                                  command=self.alternar_tema)
         self.bt_tema.pack(side='left')
         self.estilo_desc = rotulo(aparencia, t('estilo_desc_' + temas.estilo()), 'fraquinho', 8, fundo=sup,
                                   wraplength=px(250), justify='left')
@@ -927,16 +1175,32 @@ class App(tk.Tk):
         # Acessibilidade
         tk.Frame(grade, bg=c['borda'], height=1).grid(row=2, column=0, columnspan=2, sticky='ew', pady=px(8))
         rotulo(grade, t('cfg_acessibilidade').upper(), 'fraco', 8, negrito=True, fundo=sup).grid(
-            row=3, column=0, columnspan=2, sticky='w')
+            row=3, column=0, sticky='w')
+        if 'R08' not in zoeira.achados():          # achado: depois de encontrado, a muleta vai embora
+            def achar_muleta():
+                self.revelar_achado('R08')
+                if 'R08' in zoeira.achados():
+                    muleta.after_idle(muleta.destroy)
+            muleta = self.bt_muleta = icones.Botao(grade, text='🩼', width=3, command=achar_muleta)
+            muleta.grid(row=3, column=1, sticky='w', padx=(px(16), 0))
+            comp.Dica(muleta, t('achado_muleta'), teclado=True)
+
+            def animar_muleta(_evento):
+                if not temas.menos_animacoes():
+                    muleta.configure(text='🩼 ✦')
+                    muleta.after(260, lambda: muleta.configure(text='🩼') if muleta.winfo_exists() else None)
+            muleta.bind('<Enter>', animar_muleta, add='+')
+            muleta.bind('<FocusIn>', animar_muleta, add='+')
         rotulo(grade, t('cfg_tamanho_texto'), 'fraco', 9, fundo=sup).grid(row=4, column=0, sticky='w', pady=px(4))
         tamanhos = tk.Frame(grade, bg=sup)
         tamanhos.grid(row=4, column=1, sticky='w', padx=(px(16), 0))
         self.links_texto = {}
         for v in temas.TAMANHOS_TEXTO:
             escolhido = temas.ACESSIBILIDADE['texto'] == v
-            link = comp.Link(tamanhos, f'{v}%', lambda v=v: self.mudar_acessibilidade(texto=v), fundo=sup,
-                             forte=escolhido, negrito=escolhido, sublinhado=not escolhido)
-            link.pack(side='left', padx=(0, px(10)))
+            link = icones.Botao(tamanhos, text=f'{v}%', width=5,
+                              style='Primario.TButton' if escolhido else 'TButton',
+                              command=lambda v=v: self.mudar_acessibilidade(texto=v))
+            link.pack(side='left', padx=(0, px(4)))
             self.links_texto[v] = link
         # Daltonismo: 5 opções; embaixo, o que o tipo escolhido significa e as 4 cores que o programa usa
         rotulo(grade, t('cfg_daltonismo'), 'fraco', 9, fundo=sup).grid(row=5, column=0, sticky='w', pady=px(4))
@@ -944,24 +1208,36 @@ class App(tk.Tk):
         self.seletor_daltonismo = comp.SeletorIdioma(
             grade, {k: t('dalt_' + k) for k in temas.TIPOS_DALTONISMO}, tipo,
             lambda k: self.mudar_acessibilidade(daltonismo=k), fundo=sup)
+        destacar_seletor(self.seletor_daltonismo)
         self.seletor_daltonismo.grid(row=5, column=1, sticky='w', padx=(px(16), 0))
         explica = tk.Frame(grade, bg=sup)
         explica.grid(row=6, column=0, columnspan=2, sticky='w', pady=(0, px(4)))
         amostra = tk.Frame(explica, bg=sup)
         amostra.pack(anchor='w')
         for chave in ('destaque', 'voltar', 'aviso', 'erro'):
-            tk.Label(amostra, text='●', bg=sup, fg=c[chave], font=temas.fonte(11)).pack(side='left',
+            icones.Rotulo(amostra, text='●', bg=sup, fg=c[chave], font=temas.fonte(11)).pack(side='left',
                                                                                      padx=(0, px(2)))
         self.dalt_desc = rotulo(explica, t('dalt_desc_' + tipo), 'fraquinho', 8, fundo=sup, wraplength=px(270),
                                 justify='left')
         self.dalt_desc.pack(anchor='w')
-        tk.Frame(grade, bg=c['borda'], height=1).grid(row=15, column=0, columnspan=2, sticky='ew', pady=px(8))
+        tk.Frame(grade, bg=c['borda'], height=1).grid(row=17, column=0, columnspan=2, sticky='ew', pady=px(8))
+        self.sem_baloes = bool(idiomas.ler_config().get('sem_baloes_temporarios'))
+        var_baloes = tk.BooleanVar(value=self.sem_baloes)
+        def mudar_baloes():
+            self.sem_baloes = var_baloes.get()
+            idiomas.salvar_config(sem_baloes_temporarios=self.sem_baloes)
+            if self.sem_baloes:
+                self.balao.fechar()
+                self.balao.fila.clear()
+        ttk.Checkbutton(grade, text=t('cfg_desativar_baloes'), variable=var_baloes,
+                        style='Sup.TCheckbutton', command=mudar_baloes).grid(
+            row=20, column=0, columnspan=2, sticky='w', pady=px(4))
         self.var_zoeira = tk.BooleanVar(value=zoeira.ligada())
         ttk.Checkbutton(grade, text=t('cfg_zoeira'), variable=self.var_zoeira, style='Sup.TCheckbutton',
                         command=lambda: self.mudar_zoeira(self.var_zoeira.get())).grid(
-            row=16, column=0, columnspan=2, sticky='w', pady=px(2))
+            row=18, column=0, columnspan=2, sticky='w', pady=px(2))
         rotulo(grade, t('cfg_zoeira_dica'), 'fraquinho', 8, fundo=sup, wraplength=px(270), justify='left').grid(
-            row=17, column=0, columnspan=2, sticky='w')
+            row=19, column=0, columnspan=2, sticky='w')
         self.vars_acess = {}
         for i, (chave, texto) in enumerate((('contraste', t('cfg_contraste')),
                                             ('menos_animacoes', t('cfg_animacoes')),
@@ -974,31 +1250,80 @@ class App(tk.Tk):
         rotulo(grade, t('cfg_acess_dica'), 'fraquinho', 8, fundo=sup, wraplength=px(270), justify='left').grid(
             row=10, column=0, columnspan=2, sticky='w', pady=(px(4), 0))
         tk.Frame(grade, bg=c['borda'], height=1).grid(row=11, column=0, columnspan=2, sticky='ew', pady=px(8))
-        self.bt_logs = comp.Link(grade, '📄 ' + t('cfg_logs'), lambda: (self.alternar_config(False),
-                                                                        self.abrir_logs()),
-                                 sublinhado=False, fundo=sup)
-        self.bt_logs.grid(row=12, column=0, columnspan=2, sticky='w', pady=px(3))
-        self.link_cfg_backups = comp.Link(grade, '🗂 ' + t('cfg_pasta_backups'),
-                                          lambda: (self.alternar_config(False), self.abrir_pasta_backups()),
-                                          sublinhado=False, fundo=sup)
-        self.link_cfg_backups.grid(row=13, column=0, columnspan=2, sticky='w', pady=px(3))
-        self.link_limpar_cache = comp.Link(grade, '🧹 ' + t('cfg_limpar_cache'),
-                                           lambda: (self.alternar_config(False), JanelaLimparCache(self)),
-                                           sublinhado=False, fundo=sup, cor=temas.cor('fraco'), tamanho=9)
-        self.link_limpar_cache.grid(row=14, column=0, columnspan=2, sticky='w', pady=px(3))
+        self.bt_ver_atualizacao = icones.Botao(grade, style='Menu.TButton', text='🔄 ' + t('cfg_verificar_atualizacao'),
+                                              command=self.verificar_atualizacao)
+        self.bt_ver_atualizacao.grid(row=12, column=0, columnspan=2, sticky='ew', pady=px(3))
+        self.sit_atualizacao = rotulo(grade, '', 'fraco', 9, fundo=sup, wraplength=px(270), justify='left')
+        self.bt_logs = icones.Botao(grade, style='Menu.TButton', text='📄 ' + t('cfg_logs'),
+                                  command=lambda: (self.alternar_config(False), self.abrir_logs()))
+        self.bt_logs.grid(row=14, column=0, columnspan=2, sticky='ew', pady=px(3))
+        self.link_cfg_backups = icones.Botao(grade, style='Menu.TButton', text='🗂 ' + t('abrir_backups_geral'),
+                                          command=lambda: (self.alternar_config(False), self.abrir_pasta_no_explorador(self.raiz, 'pasta_tipo_backups')))
+        self.link_cfg_backups.grid(row=15, column=0, columnspan=2, sticky='ew', pady=px(3))
+        self.link_limpar_cache = icones.Botao(grade, style='Menu.TButton', text='🧹 ' + t('cfg_limpar_cache'),
+                                            command=lambda: (self.alternar_config(False), JanelaLimparCache(self)))
+        self.link_limpar_cache.grid(row=16, column=0, columnspan=2, sticky='ew', pady=px(3))
+        self.bt_recado = icones.Botao(grade, style='Menu.TButton', text='💬 ' + t('recado_titulo'),
+                                      command=lambda: (self.alternar_config(False), self.rever_recado()))
+        self.bt_recado.grid(row=21, column=0, columnspan=2, sticky='ew', pady=(px(6), 0))
+        self._atualizar_botao_recado()
+        self.bt_emergencia = icones.Botao(grade, text='🛟 ' + t('emerg_titulo'), style='Aviso.TButton',
+                                          command=lambda: (self.alternar_config(False), self.abrir_emergencia()))
+        self.bt_emergencia.grid(row=22, column=0, columnspan=2, sticky='ew', pady=(px(10), px(2)))
         self.config_aberto = False
         self.bind('<Escape>', lambda e: self.alternar_config(False), add='+')
         if not getattr(self, '_clique_fora_ligado', False):    # só uma vez (a janela é remontada)
             self._clique_fora_ligado = True
             self.bind_all('<Button-1>', self._clique_fora_do_config, add='+')
+            self.bind_all('<Button-1>', self._clique_fora_da_etapa, add='+')
+
+    def verificar_atualizacao(self):
+        """Configurações > Verificar atualização: pergunta ao GitHub agora e conta o resultado ali mesmo."""
+        if getattr(self, '_verificando_atu', False):
+            return
+        self._verificando_atu = True
+        self._dizer_atualizacao(t('atu_verificando'))
+        self.bt_ver_atualizacao.state(['disabled'])
+        self._consulta_manual = atualizacao.ConsultaManual(VERSAO)
+        self._esperar_consulta_manual()
+
+    def _dizer_atualizacao(self, texto, cor='fraco'):
+        self.sit_atualizacao.config(text=texto, fg=temas.cor(cor))
+        self.sit_atualizacao.grid(row=13, column=0, columnspan=2, sticky='w', padx=(px(14), 0), pady=(0, px(4)))
+
+    def _esperar_consulta_manual(self):
+        consulta = self._consulta_manual
+        try:
+            if not consulta.pronto:
+                self._agendados.append(self.after(200, self._esperar_consulta_manual))
+                return
+            self._verificando_atu = False
+            self.bt_ver_atualizacao.state(['!disabled'])
+            if consulta.erro:
+                self._dizer_atualizacao(t('atu_sem_resposta'), 'aviso')
+            elif consulta.resultado is None:
+                self._dizer_atualizacao(t('atu_em_dia', versao=VERSAO), 'destaque')
+            else:
+                self.sit_atualizacao.grid_remove()
+                self.alternar_config(False)
+                self.mostrar_atualizacao(consulta.resultado)
+                self.abrir_janela_atualizacao()
+        except tk.TclError:
+            self._verificando_atu = False
 
     def alternar_config(self, abrir=None):
         self.config_aberto = (not self.config_aberto) if abrir is None else abrir
         if self.config_aberto:
+            self.balao.fechar()
             self.update_idletasks()
             x = self.bt_config.winfo_rootx() - self.winfo_rootx()
-            x = max(px(10), min(x, self.winfo_width() - self.menu_config.winfo_reqwidth() - px(26)))
             y = self.bt_config.winfo_rooty() - self.winfo_rooty() + self.bt_config.winfo_height() + px(6)
+            dentro = self.rolagem_config.dentro
+            self.rolagem_config.canvas.configure(
+                width=dentro.winfo_reqwidth(),
+                height=min(dentro.winfo_reqheight(), max(px(200), self.winfo_height() - y - px(10))))
+            self.update_idletasks()
+            x = max(px(10), min(x, self.winfo_width() - self.menu_config.winfo_reqwidth() - px(26)))
             self.menu_config.place(x=x, y=y)
             self.menu_config.lift()
         else:
@@ -1017,10 +1342,15 @@ class App(tk.Tk):
     def mudar_acessibilidade(self, **opcoes):
         """Opções de acessibilidade: salva, remonta a janela e deixa o menu aberto para ver o resultado."""
         antes = temas.TEXTO
+        if antes == temas.BASE_TEXTO and self.state() != 'zoomed':
+            self._tamanho_normal = (self.winfo_width(), self.winfo_height())
         temas.definir_acessibilidade(**opcoes)
         self.reconstruir()
+        self._minimo_para_o_texto()
         if temas.TEXTO > antes:
             self._ajustar_tamanho_da_janela()
+        elif temas.TEXTO < antes:
+            self._encolher_janela()
         self.update_idletasks()
         self.alternar_config(True)
         fala = None
@@ -1040,6 +1370,12 @@ class App(tk.Tk):
         zoeira.definir(ligada)
         self.falar(self.zoeira.configuracao('L14' if ligada else 'L13'))
 
+    def _minimo_para_o_texto(self):
+        escala = temas.TEXTO / temas.BASE_TEXTO
+        largura = min(px(980), self.winfo_screenwidth() - px(40))
+        altura = min(int(px(620) * escala), self.winfo_screenheight() - px(90))
+        self.minsize(largura, altura)
+
     def _ajustar_tamanho_da_janela(self):
         """Com texto maior, a janela cresce (até caber na tela)."""
         fator = 1 + (temas.TEXTO / temas.BASE_TEXTO - 1) * 0.7
@@ -1047,6 +1383,19 @@ class App(tk.Tk):
         alt = min(int(px(960) * fator), self.winfo_screenheight() - px(90))
         if self.winfo_width() < larg or self.winfo_height() < alt:
             self.geometry(_no_centro_da_tela(self, max(larg, self.winfo_width()), max(alt, self.winfo_height())))
+
+    def _encolher_janela(self):
+        """Letra menor: volta ao tamanho que a janela tinha antes de a letra crescer (sem sair do lugar)."""
+        if self.state() == 'zoomed':
+            return
+        base = getattr(self, '_tamanho_normal', None) or (px(1300), px(960))
+        fator = 1 + (temas.TEXTO / temas.BASE_TEXTO - 1) * 0.7
+        larg = min(int(base[0] * fator), self.winfo_screenwidth() - px(40))
+        alt = min(int(base[1] * fator), self.winfo_screenheight() - px(90))
+        if larg < self.winfo_width() or alt < self.winfo_height():
+            x = self.winfo_x() + (self.winfo_width() - larg) // 2
+            y = self.winfo_y() + (self.winfo_height() - alt) // 2
+            self.geometry(f'{larg}x{alt}+{x}+{y}')
 
     def _escolher_idioma(self, cod):
         self.alternar_config(False)
@@ -1062,33 +1411,66 @@ class App(tk.Tk):
                 piscar(etapa.chip, temas.cor('aviso_suave'), etapa.sup,
                        (etapa.chip, etapa.titulo, etapa.direita, etapa.valor))
                 self.etapa_aberta = etapa
-                self._esconder_etapa = None
+                self._recolhido = None
                 self._mostrar_detalhe()
                 return
             self.etapa_aberta = None
             if self.trocar_aberto:
                 self.alternar_trocar(False)
-            self._esconder_etapa = etapa
+            self._recolhido = self._situacao_dos_passos()
         else:
             self.etapa_aberta = etapa
-            self._esconder_etapa = None
+            self._recolhido = None
         self._mostrar_detalhe()
+
+    def recolher_etapa(self):
+        """Seta do canto (ou clique fora): fecha o conteúdo do passo, mesmo se ainda falta fazer."""
+        etapa = self._etapa_mostrada()
+        if etapa is None:
+            return
+        if self.trocar_aberto:
+            self.alternar_trocar(False)
+        self.etapa_aberta = None
+        self._recolhido = self._situacao_dos_passos()
+        self._mostrar_detalhe()
+
+    def _clique_fora_da_etapa(self, evento):
+        try:
+            if evento.widget.winfo_toplevel() is not self or self._etapa_mostrada() is None:
+                return
+        except (AttributeError, tk.TclError):
+            return
+        w = evento.widget
+        dentro = (self.faixa_passos, self.avisos, self.menu_config, self.controles_topo)
+        while w is not None:
+            if w in dentro:
+                return
+            w = getattr(w, 'master', None)
+        self.recolher_etapa()
 
     def _etapa_mostrada(self):
         """Passo cujo conteúdo aparece: o que a pessoa abriu ou o primeiro que precisa de atenção."""
         if self.etapa_aberta is not None:
             return self.etapa_aberta
+        # fechado pela pessoa: continua fechado até algum passo mudar (não pula para outro passo)
+        if getattr(self, '_recolhido', None) == self._situacao_dos_passos():
+            return None
         for etapa in self.cartoes[:3]:
-            if etapa.estado in ('atual', 'aviso') and etapa is not getattr(self, '_esconder_etapa', None):
+            if etapa.estado in ('atual', 'aviso'):
                 return etapa
         return None
+
+    def _situacao_dos_passos(self):
+        return tuple(etapa.estado for etapa in self.cartoes[:3])
 
     def _mostrar_detalhe(self):
         mostrar = self._etapa_mostrada()
         for etapa in self.cartoes[:3]:
             if etapa is not mostrar:
                 etapa.corpo.pack_forget()
-            etapa.titulo.config(fg=temas.cor('destaque') if etapa is mostrar else temas.cor('fraco'),
+            pendente = etapa.estado in ('atual', 'aviso') and etapa is not mostrar
+            etapa.titulo.config(text=etapa.nome + (' · ' + t('etapa_falta') if pendente else ''))
+            etapa.titulo.config(fg=temas.cor('aviso') if pendente else temas.cor('destaque') if etapa is mostrar else temas.cor('fraco'),
                                 font=temas.fonte(8, 'bold') if etapa is mostrar else temas.fonte(8))
         if mostrar is None:
             self.detalhe.pack_forget()
@@ -1097,6 +1479,7 @@ class App(tk.Tk):
             mostrar.corpo.pack(fill='x', padx=px(18), pady=(px(10), px(12)))
         if not self.detalhe.winfo_manager():
             self.detalhe.pack(fill='x')
+        self.bt_recolher.lift()
 
     @property
     def passos(self):
@@ -1117,11 +1500,11 @@ class App(tk.Tk):
         self.faixa_texto.grid(row=1, column=1, sticky='w', pady=(px(3), 0), padx=(0, px(16)))
         bts = tk.Frame(self.faixa, bg=bg)
         bts.grid(row=2, column=1, sticky='w', pady=(px(10), px(14)))
-        self.botoes_cfa = [ttk.Button(bts, text=t('bt_como_liberar'), style='Primario.TButton',
+        self.botoes_cfa = [icones.Botao(bts, text=t('bt_como_liberar'), style='Primario.TButton',
                                       command=self.mostrar_passo_a_passo)]
         for bt in self.botoes_cfa:
             bt.pack(side='left', padx=(0, px(10)))
-        self.bt_testar_de_novo = ttk.Button(bts, text=t('bt_testar_de_novo'), command=self.testar_de_novo)
+        self.bt_testar_de_novo = icones.Botao(bts, text=t('bt_testar_de_novo'), command=self.testar_de_novo)
         self.bt_testar_de_novo.pack(side='left')
         self.faixa.columnconfigure(1, weight=1)
 
@@ -1140,15 +1523,15 @@ class App(tk.Tk):
         self.dica_detalhes = rotulo(p, '', 'fraco', 9, fundo=sup, wraplength=px(700), justify='left')
         links = self.p1_links = tk.Frame(p, bg=sup)
         links.pack(fill='x', pady=(px(8), 0))
-        self.link_detalhes = ttk.Button(links, text='🔎  ' + t('bt_ver_detalhes'), command=self.abrir_verificacao)
+        self.link_detalhes = icones.Botao(links, text='🔎  ' + t('bt_ver_detalhes'), command=self.abrir_verificacao)
         self.link_detalhes.pack(side='left')
         self.link_verificar = comp.Link(links, t('link_verificar_de_novo'), self.verificar_de_novo, fundo=sup,
                                         tamanho=9)
         self.link_verificar.pack(side='left', padx=(px(14), 0))
         self.p1_acao = tk.Frame(p, bg=sup)
-        self.bt_ver_o_que_fazer = ttk.Button(self.p1_acao, text=t('bt_ver_o_que_fazer'), style='Aviso.TButton',
+        self.bt_ver_o_que_fazer = icones.Botao(self.p1_acao, text=t('bt_ver_o_que_fazer'), style='Aviso.TButton',
                                              command=self.abrir_verificacao)
-        self.bt_li_aviso = ttk.Button(self.p1_acao, text=t('bt_li_aviso'), style='Aviso.TButton',
+        self.bt_li_aviso = icones.Botao(self.p1_acao, text=t('bt_li_aviso'), style='Aviso.TButton',
                                       command=self.aceitar_avisos)
 
     def aceitar_avisos(self):
@@ -1165,13 +1548,15 @@ class App(tk.Tk):
         self.selo.pack(side='left', padx=(px(7), 0))
         self.chip_nivel = rotulo(cartao.direita, '', 'fraco', 9, fundo=sup)
         self.chip_nivel.pack(side='left', padx=(px(6), 0))
+        if hasattr(cartao, 'ligar_clique'):
+            cartao.ligar_clique()       # o selo e o nível também abrem/fecham o passo
         # Cartão do save: plataforma em destaque, conta, quando foi jogado e de onde veio
         fundo = temas.cor('fundo')
         self.cartao_save = tk.Frame(p, bg=fundo, highlightbackground=temas.cor('borda'), highlightthickness=1)
         self.cartao_save.pack(fill='x')
         topo = tk.Frame(self.cartao_save, bg=fundo)
         topo.pack(fill='x', padx=px(12), pady=(px(10), 0))
-        self.tag_plataforma = tk.Label(topo, text='', bg=temas.cor('texto'), fg=temas.cor('sup'), bd=0,
+        self.tag_plataforma = icones.Rotulo(topo, text='', bg=temas.cor('texto'), fg=temas.cor('sup'), bd=0,
                                        font=temas.fonte(11, 'bold'), padx=px(10), pady=px(4))
         self.tag_plataforma.pack(side='left', anchor='n')
         textos = tk.Frame(topo, bg=fundo)
@@ -1181,23 +1566,26 @@ class App(tk.Tk):
         self.p1_resumo.pack(anchor='w', fill='x')
         self.p1_sub = rotulo(textos, '', 'fraco', 9, fundo=fundo, anchor='w', justify='left', wraplength=px(640))
         self.p1_sub.pack(anchor='w', fill='x')
+        self.pasta_save_atual = rotulo(textos, '', 'fraco', 9, fundo=fundo, anchor='w', justify='left')
+        self.pasta_save_atual.pack(anchor='w', fill='x')
+        textos.bind('<Configure>', lambda e: self.pasta_save_atual.configure(wraplength=max(px(140), e.width)))
         self.stats = tk.Frame(self.cartao_save, bg=fundo)
         self.stats.pack(fill='x', padx=px(12), pady=(px(8), px(10)))
-        self.aviso_saves = tk.Label(p, text='', bg=temas.cor('aviso_suave'), fg=temas.cor('aviso'), bd=0,
+        self.aviso_saves = icones.Rotulo(p, text='', bg=temas.cor('aviso_suave'), fg=temas.cor('aviso'), bd=0,
                                     font=temas.fonte(9), anchor='w', justify='left', wraplength=px(700),
                                     padx=px(10), pady=px(6), highlightbackground=temas.cor('aviso_borda'),
                                     highlightthickness=1)
         self.caixa_sumidas = tk.Frame(p, bg=sup)
         self.p2_acao = tk.Frame(p, bg=sup)
         self.p2_acao.pack(fill='x')
-        self.bt_e_este = ttk.Button(self.p2_acao, text=t('bt_e_este_save'), style='Primario.TButton',
+        self.bt_e_este = icones.Botao(self.p2_acao, text=t('bt_e_este_save'), style='Primario.TButton',
                                     command=self.confirmar_save)
         self.p2_ok = rotulo(self.p2_acao, '✓ ' + t('save_confirmado'), 'destaque', 9, negrito=True, fundo=sup)
-        self.bt_trocar = ttk.Button(self.p2_acao, text='⇄ ' + t('bt_trocar_save'),
+        self.bt_trocar = icones.Botao(self.p2_acao, text='⇄ ' + t('bt_trocar_save'),
                                     command=lambda: self.alternar_trocar())
         self.link_escolher_pasta = comp.Link(self.p2_acao, '📁 ' + t('link_escolher_pasta'), self.escolher_pasta,
                                              fundo=sup, tamanho=9)
-        self.link_escolher_pasta.pack(side='right', pady=(px(8), 0))
+        self.link_escolher_pasta.pack(side='right', pady=(px(8), 0), padx=(0, px(110)))
         self.p1_fim = tk.Frame(p, bg=sup)     # o painel "Trocar" entra antes dela
         self.p1_fim.pack(fill='x')
 
@@ -1229,10 +1617,18 @@ class App(tk.Tk):
     def confirmar_save(self):
         if self.save_atual is not None:
             self.save_confirmado = True
+            if self.trocar_aberto:
+                self.alternar_trocar(False)
             self.atualizar_passos()
+            estado, data = core.estado_backup_save(self.save_atual, self.raiz)
+            if estado != 'current':
+                mensagem = t('backup_estado_' + estado, save=self.save_atual.nome_curto(),
+                             data=idiomas.data_hora(data) if data else '—')
+                self.dica_abrir.config(text=mensagem + '\n' + t('backup_troca_dica'))
             p = self.perfil or {}
             fala = self.zoeira.save_confirmado(p.get('nivel'), p.get('dinheiro'),
-                                               '$ ' + numero(p['dinheiro']) if p.get('dinheiro') is not None else '')
+                                               '$ ' + numero(p['dinheiro']) if p.get('dinheiro') is not None else '',
+                                               dono=self._dono_do_save())
             if fala is None and len(self.saves) >= 3 and self.uma_vez('muitos_saves'):
                 fala = self.zoeira.muitos_saves(len(self.saves))
             # o botão "Sim, é este save" some ao confirmar: o balão aponta para o passo do save
@@ -1242,6 +1638,11 @@ class App(tk.Tk):
             plat = self.var_plataforma.get()
             if plat in ('Steam', 'Epic') and any(self.saves_da(p) for p in ('Steam', 'Epic') if p != plat)                     and self.uma_vez('duas_plataformas'):
                 self.falar(self.zoeira.duas_plataformas(), livre=True, perto=self.cartoes[1])
+
+    def _dono_do_save(self):
+        """Identifica o save nos recados já ditos, sem guardar o número da conta."""
+        s = self.save_atual
+        return hashlib.sha256(f'{s.plataforma}|{s.id}'.encode()).hexdigest()[:10] if s is not None else ''
 
     def _mostrar_stats(self):
         for w in self.stats.winfo_children():
@@ -1269,9 +1670,9 @@ class App(tk.Tk):
         self.p2_resumo.pack(fill='x')
         self.p3_acao = tk.Frame(p, bg=sup)
         self.p3_acao.pack(fill='x')
-        self.bt_backup_save = ttk.Button(self.p3_acao, text=t('bt_backup_save'), style='Primario.TButton',
+        self.bt_backup_save = icones.Botao(self.p3_acao, text=t('bt_backup_save'), style='Primario.TButton',
                                          command=self.pedir_backup_save)
-        self.bt_novo_backup = ttk.Button(self.p3_acao, text=t('bt_novo_backup'), command=self.pedir_backup_save)
+        self.bt_novo_backup = icones.Botao(self.p3_acao, text=t('bt_novo_backup'), command=self.pedir_backup_save)
         self.link_fazer_outro = self.bt_novo_backup     # nome antigo
         self.link_continuar_velho = comp.Link(self.p3_acao, '', self.aceitar_backup_velho, fundo=sup, tamanho=9)
         self.link_fazer_novo = comp.Link(self.p3_acao, t('link_fazer_novo'), self.pedir_backup_save, fundo=sup,
@@ -1322,8 +1723,8 @@ class App(tk.Tk):
         tk.Frame(self.acao, bg=c['borda'], height=1).pack(fill='x')
         dentro = tk.Frame(self.acao, bg=sup)
         dentro.pack(fill='x', padx=px(20), pady=px(12))
-        self.bt_reset = ttk.Button(dentro, text=t('bt_resetar_nenhum'), style='Grande.TButton', command=self.resetar)
-        self.bt_voltar = ttk.Button(dentro, text='', style='Voltar.TButton', command=self.voltar_missoes)
+        self.bt_reset = icones.Botao(dentro, text=t('bt_resetar_nenhum'), style='Grande.TButton', command=self.resetar)
+        self.bt_voltar = icones.Botao(dentro, text='', style='Voltar.TButton', command=self.voltar_missoes)
         textos = tk.Frame(dentro, bg=sup)
         textos.pack(side='left', fill='x', expand=True)
         self.dica_abrir = rotulo(textos, '', 'fraco', 10, fundo=sup)
@@ -1331,7 +1732,7 @@ class App(tk.Tk):
         self.p4_resumo = rotulo(textos, '', 'fraquinho', 8, fundo=sup, anchor='w', justify='left',
                                 wraplength=px(300))
         self.p4_resumo.pack(anchor='w', fill='x')
-        self.bt_reset.pack(side='right')
+        self.bt_reset.pack(side='right', before=self.dica_abrir.master)
 
         def ajustar_texto(_=None):
             bt = self.bt_voltar if self.bt_voltar.winfo_manager() else self.bt_reset
@@ -1365,61 +1766,62 @@ class App(tk.Tk):
         self.corpo_modo = self.area_modo.dentro
 
     def _montar_desfazer(self):
-        c = temas.CORES[temas.atual()]
-        sup = c['sup']
-        fundo = c['fundo']
-        quadro = tk.Frame(self, bg=fundo, highlightbackground=c['borda'], highlightthickness=1)
-        quadro.pack(side='bottom', fill='x', padx=px(26), pady=(px(12), 0))
+        fundo = temas.cor('fundo')
+        quadro = self.quadro_desfazer = tk.Frame(self, bg=fundo, highlightbackground=temas.cor('borda'),
+                                                 highlightthickness=1)
+        quadro.pack(side='bottom', fill='x', padx=px(26), pady=(px(10), 0))
+
         linha = tk.Frame(quadro, bg=fundo)
-        linha.pack(fill='x', padx=px(14), pady=(px(9), 0))
-        rotulo(linha, '↩  ' + t('desfazer'), negrito=True, tamanho=10, fundo=fundo).pack(side='left')
-        self.bt_restaurar = ttk.Button(linha, text=t('bt_restaurar_missoes'), command=self.janela_restaurar)
-        self.bt_restaurar.pack(side='left', padx=(px(14), px(8)))
-        rotulo(linha, t('legenda_restaurar_missoes'), 'fraquinho', 8, fundo=fundo, wraplength=px(170),
-               justify='left').pack(side='left', padx=(0, px(18)))
-        self.bt_restaurar_save = ttk.Button(linha, text=t('bt_restaurar_save_curto'),
-                                            command=self.janela_restaurar_save)
-        self.bt_restaurar_save.pack(side='left', padx=(0, px(8)))
-        rotulo(linha, t('legenda_restaurar_save'), 'fraquinho', 8, fundo=fundo, wraplength=px(190),
-               justify='left').pack(side='left')
-        self.link_como_desfazer = comp.Link(linha, t('link_como_desfazer'), self.mostrar_como_desfazer, forte=True,
-                                            fundo=fundo, tamanho=9)
-        self.link_como_desfazer.pack(side='right')
+        linha.pack(fill='x', padx=px(14), pady=(px(6), 0))
+        linha.columnconfigure((0, 1), weight=1, uniform='restaurar')
+        acoes, legendas = [], []
+        for coluna, titulo, legenda, comando in (
+                (0, 'bt_restaurar_missoes', 'legenda_restaurar_missoes', self.janela_restaurar),
+                (1, 'bt_restaurar_save_curto', 'legenda_restaurar_save', self.janela_restaurar_save)):
+            bloco = tk.Frame(linha, bg=fundo)
+            bloco.grid(row=0, column=coluna, sticky='nsew', padx=(0, px(8)))
+            botao = icones.Botao(bloco, text=t(titulo), command=comando)
+            botao.pack(anchor='w')
+            explicacao = rotulo(bloco, t(legenda), 'fraquinho', 8, fundo=fundo, justify='left')
+            explicacao.pack(anchor='w')
+            legendas.append(explicacao)
+            acoes.append(botao)
+        # A largura sai da linha inteira, não de cada bloco: com largura ímpar, os dois blocos trocavam
+        # 1 ponto entre si, o texto quebrava e desquebrava sem parar e o programa travava (letra 115%).
+        linha.bind('<Configure>', lambda e: [w.configure(wraplength=max(px(120), e.width // 2 - px(8) - 4))
+                                             for w in legendas])
+        self.bt_restaurar, self.bt_restaurar_save = acoes
+
         linha2 = tk.Frame(quadro, bg=fundo)
-        linha2.pack(fill='x', padx=px(14), pady=(px(5), px(8)))
-        self.info = rotulo(linha2, '', 'fraquinho', 8, fundo=fundo, wraplength=px(800), justify='left')
-        self.info.pack(side='left')
-        rotulo(linha2, '  ·  ' + t('desfazer_sempre'), 'fraquinho', 8, fundo=fundo).pack(side='left')
-        self.link_pasta_backups = comp.Link(linha2, t('link_pasta_backups'), self.abrir_pasta_backups, tamanho=8,
-                                            fundo=fundo, cor=temas.cor('fraquinho'))
-        self.link_pasta_backups.pack(side='right')
-        self.link_historico = comp.Link(linha2, '🕘 ' + t('link_historico'), self.janela_historico, tamanho=8,
-                                        fundo=fundo, cor=temas.cor('fraco'))
-        self.link_historico.pack(side='right', padx=(0, px(14)))
+        linha2.pack(fill='x', padx=px(14), pady=(px(4), px(6)))
+        links = tk.Frame(linha2, bg=fundo)
+        links.pack(side='right')
+        self.link_como_desfazer = comp.Link(links, t('link_como_desfazer'), self.mostrar_como_desfazer,
+                                            forte=True, fundo=fundo, tamanho=9)
+        self.link_historico = comp.Link(links, '🕘 ' + t('link_historico'), self.janela_historico,
+                                        fundo=fundo, tamanho=8)
+        self.link_pasta_backups = comp.Link(links, t('link_pasta_backups'), self.abrir_pasta_backups,
+                                            fundo=fundo, tamanho=8)
+        for link in (self.link_como_desfazer, self.link_historico, self.link_pasta_backups):
+            link.pack(side='left', padx=(px(8), 0))
+        self.info = rotulo(linha2, '', 'fraquinho', 8, fundo=fundo, justify='left')
+        self.info.pack(side='left', fill='x', expand=True)
+        linha2.bind('<Configure>', lambda e: self.info.configure(
+            wraplength=max(px(100), e.width - links.winfo_reqwidth() - px(8))))
 
     # Depois de limpar o cache o programa fecha e abre de novo (como na 1ª vez). Os testes desligam.
     reiniciar_ao_limpar_cache = True
 
-    def limpar_cache_e_reiniciar(self):
-        """Limpa o cache e abre o programa de novo; se não conseguir abrir, segue como antes (sem fechar)."""
-        limpar_cache()
-        registro.log('Cache limpo pelo usuário; reiniciando o programa.')
-        try:
-            if getattr(sys, 'frozen', False):
-                comando = [sys.executable]
-            else:
-                comando = [sys.executable, os.path.abspath(sys.argv[0])]
-            atualizacao.abrir_de_novo(comando)
-        except Exception as e:
-            registro.log_erro('Não consegui reabrir o programa depois de limpar o cache', e)
-            self.limpar_cache()
-            messagebox.showinfo(TITULO, t('cache_pronto'), parent=self)
-            return
+    def limpar_cache_e_reiniciar(self, opcoes=None):
+        """Limpa o cache e fecha para o jogador reabrir pelo atalho."""
+        limpar_cache(opcoes)
+        registro.log(t('texto_cotw_app_1462'))
+        messagebox.showinfo(TITULO, t('cache_reabrir'), parent=self)
         self.destroy()
 
-    def limpar_cache(self):
+    def limpar_cache(self, opcoes=None):
         """Apaga o que o programa guarda só para ir mais rápido e lê tudo de novo."""
-        limpar_cache()
+        limpar_cache(opcoes)
         self.__dict__.pop('_cache_imagens', None)
         faixa_mapa._originais.clear()
         faixa_mapa._brasoes.clear()
@@ -1428,7 +1830,7 @@ class App(tk.Tk):
         self.atualizar_saves()
         if self.ler_nomes_do_jogo:
             self.carregar_nomes()
-        registro.log('Cache limpo pelo usuário.')
+        registro.log(t('texto_cotw_app_1462'))
         self.falar(self.zoeira.configuracao('L15'))
 
     def janela_historico(self):
@@ -1444,6 +1846,13 @@ class App(tk.Tk):
             return False
         return not r.avisos or self.avisos_aceitos
 
+    def _backup_precisa_atualizar(self):
+        if self.save_atual is None:
+            return False
+        estado, ultimo = core.estado_backup_save(self.save_atual, self.raiz)
+        return bool(estado == 'due' and ultimo and self.save_atual.ultimo_jogo
+                    and self.save_atual.ultimo_jogo > ultimo)
+
     def _ultimo_backup_save(self):
         if self.save_atual is None or self.bloqueado:
             return None
@@ -1458,7 +1867,7 @@ class App(tk.Tk):
         if b is None:
             return False
         dias = (datetime.datetime.now() - b.quando).days
-        return dias < core.DIAS_BACKUP_VELHO or self.backup_velho_aceito
+        return not self._backup_precisa_atualizar() or self.backup_velho_aceito
 
     def liberado(self, passo):
         """O passo pode ser usado? (cada passo só libera o próximo)"""
@@ -1507,14 +1916,16 @@ class App(tk.Tk):
             self.tag_plataforma.config(text='?', bg=temas.cor('aviso'))
             self.p1_resumo.config(text=t('nao_encontrei_save_titulo'), fg=temas.cor('aviso'))
             self.p1_sub.config(text=t('nao_encontrei_save'))
+            self.pasta_save_atual.config(text='')
             self.selo.pack_forget()
             self.chip_nivel.config(text='')
         else:
-            plat = s.plataforma if s.plataforma in ('Steam', 'Epic') else t('plat_outra')
+            plat = s.plataforma if s.plataforma in PLATAFORMAS[:-1] else t('plat_outra')
             self.tag_plataforma.config(text=plat.upper(), bg=temas.cor('texto'))
             self.p1_resumo.config(text=t('cartao_conta', id=id_curto(s.id)), fg=temas.cor('texto'))
             origem = t('origem_manual') if getattr(s, 'origem', 'auto') == 'manual' else t('origem_auto')
             self.p1_sub.config(text=f'{s.quando_jogado()}  ·  {origem}')
+            self.pasta_save_atual.config(text=s.pasta)
             c2.mostrar_valor(plat)
             mais_recente = bool(self.saves) and s is self.saves[0]
             self.selo.config(text=(t('selo_mais_recente') if mais_recente else t('selo_nao_recente')).upper(),
@@ -1535,7 +1946,6 @@ class App(tk.Tk):
         if self.saves:
             self.bt_trocar.config(text=('✕ ' + t('bt_fechar_trocar')) if self.trocar_aberto
                                   else ('⇄ ' + t('bt_trocar_save')))
-            self.bt_trocar.pack(side='left', padx=(px(8), 0), pady=(px(8), 0))
         if self.saves:
             if not self.link_trocar.winfo_manager():
                 self.link_trocar.pack(side='right')
@@ -1557,7 +1967,7 @@ class App(tk.Tk):
             quando = quando_relativo(ultimo.quando)
             c3.mostrar_valor(t('chip_backup_dias', dias=dias) if dias >= 1 else quando[:1].upper() + quando[1:],
                              temas.cor('aviso') if dias >= core.DIAS_BACKUP_VELHO else None)
-            if dias >= core.DIAS_BACKUP_VELHO and not self.backup_velho_aceito:
+            if self._backup_precisa_atualizar() and not self.backup_velho_aceito:
                 c3.definir('aviso' if lib3 else 'travado')
                 self.p2_resumo.config(text=self.zoeira.texto('F06', dias=dias), fg=temas.cor('aviso'))
                 if lib3 and self.uma_vez('backup_velho'):
@@ -1578,9 +1988,6 @@ class App(tk.Tk):
             bt.state(estado3)
         # passo 4
         lib4 = self.liberado(4)
-        if lib4 and not self._modos_mostrado and self.tutoriais_automaticos and not self._modos_agendado:
-            self._modos_agendado = True
-            self._agendados.append(self.after(500, self._modos_se_preciso))
         self.lista.ativar(lib4, self.modo == 'resetar')
         marcados = self.marcados()
         if not lib4:
@@ -1625,6 +2032,10 @@ class App(tk.Tk):
         novos = [k for k in marcados if k not in antes]
         if not novos or self.modo != 'resetar':
             return None
+        codigos = zoeira.achados_do_mapa(novos[0]) if len(novos) == 1 else ()
+        achado = self.zoeira.achar(*codigos, *(('R12',) if len(marcados) >= 3 else ()))
+        if achado is not None:
+            return achado
         m = self.mapas.get(novos[-1])
         if len(novos) == 1 and m is not None and not m.concluidas and not m.em_andamento:
             return self.zoeira.mapa_zerado_marcado()
@@ -1640,6 +2051,8 @@ class App(tk.Tk):
             JanelaComoDesfazer(self)
 
     def ao_marcar(self):
+        if self.lista.selection():
+            self._sair_do_em_breve()
         marcados = self.marcados()
         antes, self._marcados_antes = getattr(self, '_marcados_antes', []), list(marcados)
         self._fala_marcacao = None
@@ -1654,16 +2067,49 @@ class App(tk.Tk):
             self.foco = None
         self.atualizar_passos()
 
+    em_breve = None      # mapa anunciado escolhido na lista (só mostra a faixa, nada para fazer)
+
+    def mostrar_em_breve(self, mapa):
+        """Clique num mapa "Em breve": mostra a foto, o brasão e quando chega. Nada mais."""
+        self.em_breve = mapa
+        registro.log(f'Mapa em breve escolhido: {mapa.nome}')
+        self.lista._mostrar_breves(*self._filtro_da_lista())
+        self.atualizar_painel(forcar=True)
+
+    def _filtro_da_lista(self):
+        texto, so = getattr(self.lista, 'filtro', ('', False))
+        return _sem_acento(texto), so
+
+    def _sair_do_em_breve(self):
+        if self.em_breve is not None:
+            self.em_breve = None
+            self.lista._mostrar_breves(*self._filtro_da_lista())
+
+    def _painel_em_breve(self, mapa):
+        sup = temas.cor('sup')
+        quando = data_curta(mapa.chega)
+        self._desenhar_banner((mapa.id, t('em_breve_tarja').upper(), mapa.nome, t('em_breve_sub', data=quando)))
+        rotulo(self.corpo_modo, t('em_breve_texto', data=quando, nome=mapa.nome), 'texto', 10, fundo=sup,
+               wraplength=px(560), justify='left').pack(anchor='w', pady=(px(14), 0))
+        self.bt_reset.pack(side='right', before=self.dica_abrir.master)
+        self.bt_reset.config(text=t('bt_resetar_nenhum'), style='TButton')
+        self.bt_reset.state(['disabled'])
+
     def ao_focar(self, chave):
         """Clique num mapa da lista."""
+        if self.em_breve is not None and not self.liberado(4):
+            self._sair_do_em_breve()       # volta a mostrar o que falta para liberar
+            self.atualizar_painel(forcar=True)
+            return
         if not self.liberado(4):
             return
+        self._sair_do_em_breve()
         if chave != self.foco:
             self.quantidade_escolhida = False      # mapa novo: o pulso volta para a linha do tempo
         self.foco = chave
         if self.trocar_aberto:
             self.after_idle(self.preencher_lista_saves)
-        self.n_voltar = 1
+        self.n_voltar = 0
         m = self.mapas.get(chave)
         self._fala_marcacao = None
         self._marcou_pelo_usuario = True
@@ -1677,12 +2123,17 @@ class App(tk.Tk):
         finally:
             self._marcou_pelo_usuario = False
         marcou = self.modo == 'resetar' and str(chave) in self.lista.selection()
+        if m is not None and (self.modo == 'voltar' or m.resetado):
+            if self.revelar_achado(*zoeira.achados_do_mapa(chave)):
+                return
         if self._fala_marcacao is None and m is not None and (self.modo == 'voltar' or marcou):
             hist = self.resumo_historia(chave)
             self.falar(self.zoeira.mapa_escolhido(chave, resetado=m.resetado,
                                                   completa=bool(hist and hist[1] and hist[0] == hist[1])))
 
     def trocar_modo(self, modo):
+        registro.log(f'Modo escolhido: {modo}')
+        self._sair_do_em_breve()
         self.modo_escolhido = True       # o pulso sai do "Resetar tudo / Voltar missões" e vai para os mapas
         if self.uma_vez('modo_' + modo):  # um recado por modo em cada abertura (mesmo clicando no que já estava)
             botao = {'resetar': getattr(self, 'modo_resetar', None), 'voltar': getattr(self, 'modo_voltar', None)}
@@ -1691,7 +2142,7 @@ class App(tk.Tk):
         if modo == self.modo:
             return
         self.modo = modo
-        self.n_voltar = 1
+        self.n_voltar = 0
         if modo == 'voltar':
             if self.foco is None and self.marcados():
                 self.foco = self.marcados()[0]
@@ -1740,14 +2191,11 @@ class App(tk.Tk):
         for w in caixa.winfo_children():
             w.destroy()
         self.linhas_saves = []
-        if len(self.saves) < 2:
-            self.rotulo_combo.grid()
-            self.combo.grid()
-            return
         # com 2 saves ou mais, os cartões abaixo substituem a lista "Save"
         self.rotulo_combo.grid_remove()
         self.combo.grid_remove()
         fundo = temas.cor('fundo')
+        rotulo(caixa, t('saves_fechar_painel'), 'fraco', 9, fundo=fundo).pack(anchor='w', pady=px(4))
         titulo = t('saves_comparar_mapa', mapa=core.nome_do_mapa(self.foco)) if self.foco is not None \
             else t('saves_comparar')
         rotulo(caixa, titulo.upper(), 'fraco', 8, negrito=True, fundo=fundo).pack(anchor='w', pady=(px(4), px(4)))
@@ -1757,7 +2205,7 @@ class App(tk.Tk):
             linha = tk.Frame(caixa, bg=bg, highlightbackground=temas.cor('destaque') if atual else temas.cor('borda'),
                              highlightthickness=1, cursor='hand2')
             linha.pack(fill='x', pady=(0, px(4)))
-            plat = s.plataforma if s.plataforma in ('Steam', 'Epic') else t('plat_outra')
+            plat = s.plataforma if s.plataforma in PLATAFORMAS[:-1] else t('plat_outra')
             r = self._resumo_de_save(s)
             partes = [t('cartao_conta', id=id_curto(s.id)), s.quando_jogado()]
             if r['nivel'] is not None:
@@ -1767,17 +2215,24 @@ class App(tk.Tk):
                 partes.append(t('saves_historia', c=c, t=tot) if tot else t('saves_sem_mapa'))
             elif r['missoes'] is not None:
                 partes.append(t('saves_missoes', n=numero(r['missoes'])))
-            tag = tk.Label(linha, text=plat.upper(), bg=temas.cor('texto'), fg=temas.cor('sup'),
+            tag = icones.Rotulo(linha, text=plat.upper(), bg=temas.cor('texto'), fg=temas.cor('sup'),
                            font=temas.fonte(8, 'bold'), padx=px(6), pady=px(1), bd=0)
             tag.pack(side='left', padx=(px(8), px(8)), pady=px(6))
-            texto = tk.Label(linha, text='  ·  '.join(partes), bg=bg, fg=temas.cor('texto'), font=temas.fonte(9),
-                             anchor='w', bd=0)
-            texto.pack(side='left', fill='x', expand=True, pady=px(6))
-            fim = tk.Label(linha, text=('✓ ' + t('saves_este')) if atual else t('saves_usar'), bg=bg,
+            detalhes = tk.Frame(linha, bg=bg)
+            detalhes.pack(side='left', fill='x', expand=True, pady=px(4))
+            if s is self.saves[0]:
+                rotulo(detalhes, t('selo_mais_recente').upper(), 'destaque', 8, negrito=True,
+                       fundo=bg).pack(anchor='w')
+            texto = rotulo(detalhes, '  ·  '.join(partes), tamanho=9, fundo=bg)
+            texto.pack(anchor='w')
+            pasta = rotulo(detalhes, s.pasta, 'fraco', 9, fundo=bg, justify='left')
+            pasta.pack(anchor='w', fill='x')
+            detalhes.bind('<Configure>', lambda e, w=pasta: w.configure(wraplength=max(px(160), e.width)))
+            fim = icones.Rotulo(linha, text=('✓ ' + t('saves_este')) if atual else t('saves_usar'), bg=bg,
                            fg=temas.cor('destaque'), font=temas.fonte(9, 'bold'), bd=0)
             fim.pack(side='right', padx=px(10))
             if not atual:
-                for w in (linha, tag, texto, fim):
+                for w in (linha, tag, detalhes, texto, pasta, fim):
                     w.bind('<Button-1>', lambda e, s=s: self.usar_save(s))
             self.linhas_saves.append((s, '  ·  '.join(partes)))
 
@@ -1798,7 +2253,8 @@ class App(tk.Tk):
     def alternar_tema(self):
         temas.definir('claro' if temas.atual() == 'escuro' else 'escuro')
         self.reconstruir()
-        self.falar(self.zoeira.configuracao('L01' if temas.atual() == 'escuro' else 'L02'))
+        if not self.revelar_achado('R09'):
+            self.falar(self.zoeira.configuracao('L01' if temas.atual() == 'escuro' else 'L02'))
 
     def mudar_estilo(self, nome):
         """Configurações > Aparência: troca o estilo e remonta a janela (o menu continua aberto)."""
@@ -1809,7 +2265,7 @@ class App(tk.Tk):
         self.reconstruir()
         self.update_idletasks()
         self.alternar_config(True)
-        codigo = {'prancheta': 'L03', 'lodge': 'L04', 'rewind': 'L05', 'diario': 'L06'}.get(nome)
+        codigo = {'prancheta': 'L03'}.get(nome)
         if codigo:
             self.falar(self.zoeira.configuracao(codigo))
 
@@ -1895,15 +2351,20 @@ class App(tk.Tk):
         else:
             foto = faixa_mapa.largura_da_foto(chaves[0], h) if chaves else 0
             livre = max(px(200), w - x - (int(foto * 0.75) if foto < w * 0.75 else 0) - px(10))
-        for dx, cor in ((1, '#000000'), (0, '#ffffff')):
-            cv.create_text(x + dx, y + dx, text=sub, anchor='sw', fill=cor, font=temas.fonte(10), width=livre,
-                           tags='texto')
-        cv.create_text(x + 1, y - px(22) + 1, text=titulo, anchor='sw', fill='#000000', font=temas.fonte(18, 'bold'),
-                       width=livre, tags='texto')
-        cv.create_text(x, y - px(22), text=titulo, anchor='sw', fill='#ffffff', font=temas.fonte(18, 'bold'),
-                       width=livre, tags='texto')
-        cv.create_text(x, y - px(58), text=pequeno, anchor='sw', fill='#e8e8e8', font=temas.fonte(8, 'bold'),
-                       tags='texto')
+        livre = max(60, min(livre, w - x - px(8)))
+        linha_sub = cv.create_text(x, y, text=sub, anchor='sw', fill='#ffffff',
+                                   font=temas.fonte(10), width=livre, tags='texto')
+        y_titulo = cv.bbox(linha_sub)[1] - px(4)
+        linha_titulo = cv.create_text(x, y_titulo, text=titulo, anchor='sw', fill='#ffffff',
+                                      font=temas.fonte(18, 'bold'), width=livre, tags='texto')
+        for tamanho in (16, 14, 12):
+            if cv.bbox(linha_titulo)[1] >= px(8):
+                break
+            cv.itemconfigure(linha_titulo, font=temas.fonte(tamanho, 'bold'))
+        y_rotulo = cv.bbox(linha_titulo)[1] - px(5)
+        if y_rotulo > px(13):
+            cv.create_text(x, y_rotulo, text=pequeno, anchor='sw', fill='#e8e8e8',
+                           font=temas.fonte(8, 'bold'), width=livre, tags='texto')
 
     # A faixa troca suavemente quando os mapas mudam, e um brilho a atravessa de vez em quando
     # (os testes desligam o brilho; "Reduzir animações" desliga os dois).
@@ -2019,12 +2480,20 @@ class App(tk.Tk):
         plat = s.plataforma if s is not None and s.plataforma in ('Steam', 'Epic') else None
         self.dica_abrir.config(text=t('abrir_pela', plat=plat.upper()) if plat else t('abrir_pelo_jogo'))
         pequeno = (t('p5_titulo_varios') if varios else t('p5_titulo_um')).upper()
+        if self.em_breve is not None:
+            self._painel_em_breve(self.em_breve)
+            return
         if not lib:
-            self._desenhar_banner((None, t('p5_titulo_um').upper(), '🔒 ' + t('p5_travado'),
-                                   t('p5_travado_sub')))
+            if self.bloqueado or not self._verif_ok():
+                proximo = t('p5_revisar_verificacao')
+            elif self.save_atual is None or not self.save_confirmado:
+                proximo = t('p5_confirmar_save')
+            else:
+                proximo = t('p5_fazer_backup')
+            self._desenhar_banner((None, t('p5_titulo_um').upper(), '🔒 ' + proximo, t('p5_travado_sub')))
             rotulo(self.corpo_modo, t('p5_travado_texto'), 'fraco', 10, fundo=sup, wraplength=px(560),
                    justify='left').pack(anchor='w', pady=(px(14), 0))
-            self.bt_reset.pack(side='right')
+            self.bt_reset.pack(side='right', before=self.dica_abrir.master)
             self.bt_reset.config(text=t('bt_resetar_nenhum'), style='TButton')
             self.bt_reset.state(['disabled'])
             self.p4_resumo.config(text='')
@@ -2141,17 +2610,18 @@ class App(tk.Tk):
                    'aviso', 9, fundo=sup, wraplength=px(540), justify='left').pack(anchor='w', pady=(px(10), 0))
         dica = tk.Frame(corpo, bg=sup, highlightbackground=temas.cor('borda'), highlightthickness=1)
         dica.pack(fill='x', pady=(px(10), 0))
-        rotulo(dica, '💡 ' + t('dica_voltar'), 'fraco', 9, fundo=sup, wraplength=px(540), justify='left').pack(
+        rotulo(dica, t('dica_voltar'), 'fraco', 9, fundo=sup, wraplength=px(540), justify='left').pack(
             anchor='w', padx=px(10), pady=px(8))
         # ação
         n = len(marcados)
-        self.bt_reset.pack(side='right')
+        self.bt_reset.pack(side='right', before=self.dica_abrir.master)
         if n == 0:
             self.bt_reset.config(text=t('bt_resetar_nenhum'), style='TButton')
             self.bt_reset.state(['disabled'])
             self.p4_resumo.config(text=t('passo4_nenhum'))
         else:
-            self.bt_reset.config(text=t('bt_resetar_um') if n == 1 else t('bt_resetar_varios', n=n),
+            self.bt_reset.config(text=(t('bt_resetar_todos') if n == sum(not m.resetado for m in self.mapas.values()) else
+                                       t('bt_resetar_um') if n == 1 else t('bt_resetar_varios', n=n)),
                                  style='Grande.TButton')
             self.bt_reset.state(['!disabled'] if not self.bloqueado else ['disabled'])
             self.p4_resumo.config(text=t('acao_resetar_aviso'))
@@ -2159,7 +2629,7 @@ class App(tk.Tk):
     def _painel_voltar(self, pequeno):
         sup = temas.cor('sup')
         corpo = self.corpo_modo
-        self.bt_voltar.pack(side='right')
+        self.bt_voltar.pack(side='right', before=self.dica_abrir.master)
         self.bt_voltar.state(['disabled'])
         self.bt_voltar.config(text=t('bt_voltar_nenhum'))
         self.p4_resumo.config(text='')
@@ -2180,56 +2650,68 @@ class App(tk.Tk):
             return aviso(t('voltar_zerado'))
         if plano is None:
             return aviso(self.zoeira.texto('I09'))
-        minimo = voltar.minimo_seguro(self.dados_save, plano)
+        resumo = self.resumo_progresso(chave)
+        if resumo and all(feitas == total for feitas, total in resumo):
+            rotulo(corpo, t('mapa_todas_concluidas'), 'destaque', 9, negrito=True, fundo=sup).pack(anchor='w')
+        so_atual = voltar.minimo_seguro(self.dados_save, plano) == 0
         seguro = voltar.maximo_seguro(self.dados_save, plano)
-        if plano.maximo == 0 and minimo > 0:
+        if plano.maximo == 0 and not so_atual:
             return aviso(t('voltar_comeco'))
         bloqueado_por_atualizacao = False
-        if seguro < minimo:
-            motivo = voltar.motivo_do_limite(self.dados_save, plano, minimo)
-            if motivo != 'mudou':
+        if seguro < 1 and not so_atual:
+            if voltar.motivo_do_limite(self.dados_save, plano, 1) != 'mudou':
                 return aviso(t('voltar_mudou_primeira'))
             bloqueado_por_atualizacao = True
         if self.mudados.get(chave):
             self._aviso_atualizacao(corpo, chave, bloqueado_por_atualizacao)
         if bloqueado_por_atualizacao:
+            rotulo(corpo, t('voltar_sem_limite_util'), 'aviso').pack(anchor='w')
             return
-        self.n_voltar = max(minimo, min(self.n_voltar, seguro))
+        self.n_voltar = max(0, min(self.n_voltar, seguro))
         c = temas.CORES[temas.atual()]
         laranja = c.get('voltar', c['aviso'])
-        # cabeçalho: "ARRASTE PARA TRÁS" ... − N +
-        cab = tk.Frame(corpo, bg=sup)
-        cab.pack(fill='x', pady=(px(14), 0))
-        rotulo(cab, t('arraste_para_tras').upper(), 'fraco', 9, negrito=True, fundo=sup).pack(side='left')
-        cont = tk.Frame(cab, bg=sup)
-        cont.pack(side='right')
-        self.bt_menos = ttk.Button(cont, text='−', width=3, style='Fundo.TButton',
+        rotulo(corpo, t('arraste_para_tras').upper(), 'fraco', 9, negrito=True, fundo=sup).pack(
+            anchor='w', pady=(px(12), 0))
+        # linha do tempo e, na mesma altura da barra, − N +
+        fileira = tk.Frame(corpo, bg=sup)
+        fileira.pack(fill='x', pady=(px(2), 0))
+        fileira.columnconfigure(0, weight=1)
+        cont = tk.Frame(fileira, bg=sup)
+        cont.grid(row=0, column=1, padx=(px(12), 0))
+        self.bt_menos = icones.Botao(cont, text='−', width=2, padding=(px(3), 0), style='Fundo.TButton',
                                    command=lambda: self.mudar_n(self.n_voltar - 1))
         self.bt_menos.pack(side='left')
-        self.valor_n = tk.Label(cont, text='', bg=sup, fg=laranja, font=temas.fonte(14, 'bold'), width=3, bd=0)
+        self.valor_n = icones.Rotulo(cont, text='', bg=sup, fg=laranja, font=temas.fonte(12, 'bold'), width=3, bd=0)
         self.valor_n.pack(side='left')
-        self.bt_mais = ttk.Button(cont, text='+', width=3, style='Fundo.TButton',
+        self.bt_mais = icones.Botao(cont, text='+', width=2, padding=(px(3), 0), style='Fundo.TButton',
                                   command=lambda: self.mudar_n(self.n_voltar + 1))
         self.bt_mais.pack(side='left')
-        rotulo(cont, t('de_no_maximo', n=seguro), 'fraquinho', 8, fundo=sup).pack(side='left', padx=(px(8), 0))
-        # linha do tempo da história (clique ou arraste; para em cada missão)
         self.slider = None
-        self.tl = tk.Canvas(corpo, height=px(78), bg=sup, highlightthickness=0, bd=0, cursor='hand2',
+        self.tl = tk.Canvas(fileira, height=px(80), bg=sup, highlightthickness=0, bd=0, cursor='hand2',
                             takefocus=1)
-        self.tl.pack(fill='x', pady=(px(8), 0))
+        self.tl.grid(row=0, column=0, sticky='ew')
         self.tl.bind('<Configure>', lambda e: self._desenhar_timeline())
         self.tl.bind('<Button-1>', self._apertou_timeline)
         self.tl.bind('<B1-Motion>', self._mexer_timeline)
         self.tl.bind('<ButtonRelease-1>', self._soltou_timeline)
         # teclado e rodinha: um número por vez (para à esquerda = voltar mais missões)
-        self.tl.bind('<Left>', lambda e: self.mudar_n(self.n_voltar + 1))
-        self.tl.bind('<Right>', lambda e: self.mudar_n(self.n_voltar - 1))
+        self.tl.bind('<Left>', lambda e: (setattr(self, '_tl_mouse', False), self.mudar_n(self.n_voltar + 1)))
+        self.tl.bind('<Right>', lambda e: (setattr(self, '_tl_mouse', False), self.mudar_n(self.n_voltar - 1)))
         self.tl.bind('<MouseWheel>', lambda e: (self.mudar_n(self.n_voltar + (1 if e.delta < 0 else -1)), 'break')[1])
         self.tl.bind('<FocusIn>', lambda e: self._desenhar_timeline())
-        self.tl.bind('<FocusOut>', lambda e: self._desenhar_timeline())
-        self._n_por_indice = {}
-        for k in range(minimo, seguro + 1):
-            self._n_por_indice.setdefault(plano.historia.index(plano.alvo(k)), k)
+        self.tl.bind('<FocusOut>', lambda e: self._saiu_da_timeline())
+        self.tl.bind('<Key>', lambda e: setattr(self, '_tl_mouse', False))
+        # onde o controle para: 0 = onde a pessoa está; depois, cada missão já feita
+        self._repouso = plano.indice_atual
+        self._n_por_indice = {self._repouso: 0}
+        for k in range(1, seguro + 1):
+            self._n_por_indice[plano.candidatas[k - 1]] = k
+        # missões com cadeado (limite real deste save) e o porquê
+        self._travadas = {}
+        for k in range(seguro + 1, plano.maximo + 1):
+            self._travadas[plano.candidatas[k - 1]] = voltar.motivo_do_limite(self.dados_save, plano, k)
+        self.caixa_travada = tk.Frame(corpo, bg=sup)          # aparece ao tentar uma missão com cadeado
+        self._fim_da_linha = fileira
         # explicação
         caixa = tk.Frame(corpo, bg=sup, highlightbackground=c['borda'], highlightthickness=1)
         caixa.pack(fill='x', pady=(px(10), 0))
@@ -2241,7 +2723,7 @@ class App(tk.Tk):
                                              for w in (self.tambem, nao_mudam)])
         # onde recomeça
         aviso_suave = c.get('voltar_suave', c['aviso_suave'])
-        destino = tk.Frame(corpo, bg=aviso_suave)
+        destino = self.faixa_destino = tk.Frame(corpo, bg=aviso_suave)
         destino.pack(fill='x', pady=(px(8), 0))
         rotulo(destino, t('recomecar_em').upper(), 'aviso', 8, negrito=True, fundo=aviso_suave).pack(
             side='left', padx=(px(12), px(10)), pady=px(8))
@@ -2249,18 +2731,24 @@ class App(tk.Tk):
         self.destino_nome.pack(side='left')
         self.destino_pos = rotulo(destino, '', 'fraco', 9, fundo=aviso_suave)
         self.destino_pos.pack(side='left', padx=(px(10), 0))
-        if minimo == 0:
-            rotulo(corpo, t('zero_explica'), 'fraquinho', 8, fundo=sup, wraplength=px(560), justify='left').pack(
-                anchor='w', pady=(px(4), 0))
-        if seguro < plano.maximo:
-            motivo = voltar.motivo_do_limite(self.dados_save, plano, seguro + 1)
-            rotulo(corpo, t('voltar_limite' if motivo == 'mudou' else 'voltar_limite_primeira', n=seguro), 'aviso',
-                   8, fundo=sup, wraplength=px(560), justify='left').pack(anchor='w', pady=(px(4), 0))
+        if so_atual:
+            linha_atual = tk.Frame(corpo, bg=sup)
+            linha_atual.pack(fill='x', pady=(px(8), 0))
+            self.bt_so_atual = icones.Botao(linha_atual, text=t('bt_so_atual'), style='Fundo.TButton',
+                                          command=lambda: self.voltar_missoes(0))
+            self.bt_so_atual.pack(side='left')
+            if self.bloqueado:
+                self.bt_so_atual.state(['disabled'])
+            rotulo(linha_atual, t('so_atual_explica'), 'fraco', 9, fundo=sup, wraplength=px(420),
+                   justify='left').pack(side='left', padx=(px(12), 0))
+        else:
+            self.bt_so_atual = None
         # o que volta
-        rotulo(corpo, (t('o_que_volta_nomes') if self.nomes else t('o_que_volta')).upper(), 'fraco', 9,
-               negrito=True, fundo=sup).pack(anchor='w', pady=(px(14), px(6)))
+        self.titulo_volta = rotulo(corpo, (t('o_que_volta_nomes') if self.nomes else t('o_que_volta')).upper(),
+                                   'fraco', 9, negrito=True, fundo=sup)
+        self.titulo_volta.pack(anchor='w', pady=(px(14), px(6)))
         self.grade_volta = tk.Frame(corpo, bg=sup)
-        self.grade_volta.pack(fill='x')
+        self.grade_volta.pack(fill='both', expand=True)
         self.grade_volta.columnconfigure(0, weight=1, uniform='v')
         self.grade_volta.columnconfigure(1, weight=1, uniform='v')
         if not self.nomes:
@@ -2270,7 +2758,7 @@ class App(tk.Tk):
                 anchor='w')
             comp.Link(linha, t('link_escolher_jogo'), self.escolher_pasta_jogo, fundo=sup, tamanho=8).pack(anchor='w')
         self.linha_do_tempo = self.tl
-        self._pv = (chave, plano, seguro, minimo)
+        self._pv = (chave, plano, seguro, 0)
         self._preencher_voltar()
 
     def _preencher_voltar(self):
@@ -2280,19 +2768,21 @@ class App(tk.Tk):
         self.valor_n.config(text=str(n))
         self.bt_menos.state(['disabled'] if n <= minimo else ['!disabled'])
         self.bt_mais.state(['disabled'] if n >= seguro else ['!disabled'])
+        if n == 0:
+            self._preencher_repouso(plano)
+            return
+        if not self.faixa_destino.winfo_manager():
+            self.faixa_destino.pack(fill='x', pady=(px(8), 0), after=self.tambem.master)
+            self.titulo_volta.config(text=(t('o_que_volta_nomes') if self.nomes else t('o_que_volta')).upper())
         alvo = plano.alvo(n)
         hist = plano.historia
         self.destino_nome.config(text=self.nome_missao(plano, alvo))
-        self.destino_pos.config(text=t('missao_n_de', n=plano.posicao(alvo), t=len(hist)) +
-                                (t('do_comeco') if n == 0 else ''))
+        self.destino_pos.config(text=t('missao_n_de', n=plano.posicao(alvo), t=len(hist)))
         volta = plano.historia_que_volta(n)
         secs = plano.secundarias_que_voltam(n)
         posicoes = sorted(plano.posicao(m) for m in volta) or [plano.posicao(alvo)]
         a, b = posicoes[0], posicoes[-1]
-        if n == 0:
-            texto = t('recomeca_atual', a=a)
-        else:
-            texto = t('volta_uma', a=a) if a == b else t('voltam_varias', a=a, b=b)
+        texto = t('volta_uma', a=a) if a == b else t('voltam_varias', a=a, b=b)
         texto += t('mais_secundarias', n=len(secs)) if secs else t('sem_secundarias')
         self.tambem.config(text=texto)
         self._desenhar_timeline()
@@ -2309,7 +2799,7 @@ class App(tk.Tk):
             item = tk.Frame(self.grade_volta, bg=fundo)
             item.grid(row=i // 2, column=i % 2, sticky='ew', padx=(0, px(6)) if i % 2 == 0 else (px(6), 0),
                       pady=px(3))
-            tk.Label(item, text=str(num), bg=fundo, fg=c.get('voltar', c['aviso']), font=temas.fonte(8, 'bold'),
+            icones.Rotulo(item, text=str(num), bg=fundo, fg=c.get('voltar', c['aviso']), font=temas.fonte(8, 'bold'),
                      width=2).pack(side='left', padx=(px(8), px(4)), pady=px(6))
             rotulo(item, nome, tamanho=9, fundo=fundo).pack(side='left')
             if estado:
@@ -2320,9 +2810,57 @@ class App(tk.Tk):
             rotulo(self.grade_volta, self.zoeira.texto('I08'), 'fraquinho', 8, fundo=temas.cor('sup'),
                    wraplength=px(540), justify='left').grid(row=(len(itens) + 1) // 2, column=0, columnspan=2,
                                                             sticky='w', pady=(px(4), 0))
-        self.bt_voltar.config(text=self._texto_bt_voltar(chave, n))
+        nome_alvo = self.nome_missao(plano, alvo)
+        curto = t('bt_recomecar_em', nome=nome_alvo)
+        maximo = max(px(160), self.painel.winfo_width() - px(48))
+        if int(self.tk.call('font', 'measure', temas.fonte(11, 'bold'), curto)) > maximo:
+            curto = t('bt_recomecar_em', nome=t('bt_missao_numero', n=plano.posicao(alvo)))
+        self.bt_voltar.config(text=curto)
         self.bt_voltar.state(['!disabled'] if not self.bloqueado else ['disabled'])
         self.p4_resumo.config(text=t('acao_voltar_aviso'))
+
+    def _preencher_repouso(self, plano):
+        """Controle em "você está aqui": nada escolhido ainda (o botão laranja fica desligado)."""
+        self.tambem.config(text=t('repouso_texto_fim') if plano.concluida else
+                           t('repouso_texto', nome=self.nome_missao(plano, plano.atual)))
+        self.faixa_destino.pack_forget()
+        self.titulo_volta.config(text='')
+        for w in self.grade_volta.winfo_children():
+            w.destroy()
+        self.bt_voltar.config(text=t('bt_voltar_nenhum'))
+        self.bt_voltar.state(['disabled'])
+        self.p4_resumo.config(text=t('repouso_resumo'))
+        self._desenhar_timeline()
+
+    def _tentou_travada(self, posicao):
+        """Arrastou até uma missão com cadeado: explica o motivo e oferece o "Resetar tudo"."""
+        motivo = self._travadas.get(posicao)
+        c = temas.CORES[temas.atual()]
+        caixa = self.caixa_travada
+        if getattr(caixa, 'posicao', None) == posicao and caixa.winfo_manager():
+            return
+        for w in caixa.winfo_children():
+            w.destroy()
+        caixa.posicao = posicao
+        fundo = c['aviso_suave']
+        caixa.config(bg=fundo, highlightbackground=c['aviso_borda'], highlightthickness=1)
+        texto = rotulo(caixa, t('travada_primeira' if motivo == 'primeira' else 'travada_mudou'), fundo=fundo,
+                       tamanho=10, justify='left', wraplength=px(520))
+        texto.pack(anchor='w', padx=px(12), pady=(px(8), px(4)))
+        caixa.bind('<Configure>', lambda e: texto.config(wraplength=max(px(200), e.width - px(30))))
+        linha = tk.Frame(caixa, bg=fundo)
+        linha.pack(anchor='w', padx=px(12), pady=(0, px(8)))
+        chave = self.foco
+        self.bt_ir_resetar = comp.Link(linha, t('travada_resetar'), lambda: self._resetar_este_mapa(chave),
+                                       fundo=fundo, tamanho=10, forte=True)
+        self.bt_ir_resetar.pack(side='left')
+        comp.Link(linha, t('travada_ficar'), caixa.pack_forget, fundo=fundo, tamanho=10).pack(
+            side='left', padx=(px(16), 0))
+        caixa.pack(fill='x', pady=(px(6), 0), after=self._fim_da_linha)
+
+    def _pontos_da_linha(self, plano):
+        """Quantas bolinhas a linha tem: as missões e, com a história completa, o ponto final."""
+        return len(plano.historia) + (1 if plano.concluida else 0)
 
     def _x_da_missao(self, i, total, largura):
         margem = px(22)
@@ -2332,12 +2870,17 @@ class App(tk.Tk):
 
     def _apertou_timeline(self, evento):
         self._arrastando_tl = True
+        self._tl_mouse = True
         self.quantidade_escolhida = True
         try:
             self.tl.focus_set()
         except tk.TclError:
             pass
         self._mexer_timeline(evento)
+
+    def _saiu_da_timeline(self):
+        self._tl_mouse = False
+        self._desenhar_timeline()
 
     def _soltou_timeline(self, evento=None):
         self._arrastando_tl = False
@@ -2350,7 +2893,6 @@ class App(tk.Tk):
         """Clique/arraste na linha do tempo: escolhe a missão mais perto que dá para voltar."""
         if getattr(self, '_pv', None) is None or not self._n_por_indice:
             return
-        hist = self._pv[1].historia
         largura = max(self.tl.winfo_width(), 1)
         # arrasta-arrasta de um lado pro outro: depois de várias idas e voltas, uma piada
         ultimo = getattr(self, '_tl_x', None)
@@ -2362,8 +2904,14 @@ class App(tk.Tk):
             self._tl_x = evento.x
         elif ultimo is None:
             self._tl_x = evento.x
-        i = min(self._n_por_indice, key=lambda k: abs(self._x_da_missao(k, len(hist), largura) - evento.x))
-        self.mudar_n(self._n_por_indice[i])
+        total = self._pontos_da_linha(self._pv[1])
+        perto = min({*self._n_por_indice, *self._travadas},
+                    key=lambda k: abs(self._x_da_missao(k, total, largura) - evento.x))
+        if perto in self._travadas:
+            self._tentou_travada(perto)
+            self.mudar_n(self._pv[2])
+            return
+        self.mudar_n(self._n_por_indice[perto])
 
     def _desenhar_timeline(self):
         if getattr(self, '_pv', None) is None:
@@ -2383,68 +2931,110 @@ class App(tk.Tk):
         if largura < 20:
             return
         hist = plano.historia
-        alvo = plano.alvo(n)
-        ia = hist.index(alvo)
-        volta = {m.id for m in plano.historia_que_volta(n)}
-        y = px(32)
-        xs = [self._x_da_missao(i, len(hist), largura) for i in range(len(hist))]
+        total = self._pontos_da_linha(plano)
+        ia = self._repouso if n == 0 else plano.candidatas[n - 1]
+        y = px(40)
+        xs = [self._x_da_missao(i, total, largura) for i in range(total)]
         espessura = max(2, px(3))
-        for i in range(len(hist) - 1):
-            a, b = hist[i], hist[i + 1]
-            if b.id in volta or (b is alvo) or (a.id in volta and b.id in volta):
+        # a linha: à direita do controle, até onde a pessoa já chegou, tudo volta (laranja)
+        for i in range(total - 1):
+            if n and ia <= i < plano.indice_atual:
                 cor = laranja
-            elif b.estado in (core.CONCLUIDA, core.EM_ANDAMENTO) and i + 1 <= plano.indice_atual:
+            elif i + 1 <= plano.indice_atual:
                 cor = c['destaque']
             else:
                 cor = c['trilho']
             cv.create_line(xs[i], y, xs[i + 1], y, fill=cor, width=espessura)
-        # tracinhos onde o controle pode parar (cada número que dá para escolher)
+        # tracinhos onde o controle pode parar
         for i in self._n_por_indice:
-            cor_tick = laranja if i == ia else c['fraquinho']
-            cv.create_line(xs[i], y - px(15), xs[i], y - px(11), fill=cor_tick, width=max(1, px(2)))
-        if ia in self._n_por_indice:
-            cv.create_text(xs[ia], y - px(20), text=f'−{n}' if n else '0', fill=laranja,
-                           font=temas.fonte(7, 'bold'), anchor='s')
-        try:
-            if cv.focus_get() is cv:
-                cv.create_rectangle(1, 1, largura - 2, int(cv.cget('height')) - 2, outline=c['borda'], dash=(2, 2))
-        except (tk.TclError, KeyError):
-            pass
-        for i, m in enumerate(hist):
-            if m is alvo:
-                tipo = 'alvo'
-            elif m.id in volta:
+            cv.create_line(xs[i], y - px(20), xs[i], y - px(16), fill=laranja if i == ia else c['fraquinho'],
+                           width=max(1, px(2)))
+
+        def etiqueta(i, texto, cor, em_cima, negrito=False):
+            f = temas.fonte(8, 'bold') if negrito else temas.fonte(8)
+            margem = int(self.tk.call('font', 'measure', f, texto)) // 2 + px(4)
+            x = min(max(xs[i], margem), max(margem, largura - margem))
+            cv.create_text(x, y - px(23) if em_cima else y + px(19), text=texto, fill=cor, font=f,
+                           anchor='s' if em_cima else 'n')
+        for i in range(total):
+            if i == ia:
+                continue
+            if i in self._travadas:
+                self._desenhar_cadeado(cv, xs[i], y, c, sup)
+                continue
+            if n and ia < i <= plano.indice_atual and i < len(hist):
                 tipo = 'volta'
             elif i == plano.indice_atual:
                 tipo = 'atual'
-            elif m.estado == core.CONCLUIDA:
+            elif i < len(hist) and hist[i].estado == core.CONCLUIDA:
                 tipo = 'feito'
             else:
                 tipo = 'futuro'
-            img = img_ponto(self, tipo, sup)
-            cv.create_image(xs[i], y, image=img)
-            if tipo == 'alvo':
-                cv.create_text(xs[i], y, text='⏪', fill='#ffffff', font=temas.fonte(8))
-        rotulos = [(ia, t('tag_recomeca'), laranja)]
-        if plano.indice_atual != ia and 0 <= plano.indice_atual < len(hist):
-            rotulos.append((plano.indice_atual, t('tag_voce_esta'), c['fraco']))
-        for i, texto, cor in rotulos:
-            x = min(max(xs[i], px(50)), largura - px(50))
-            cv.create_text(x, y + px(28), text=texto, fill=cor, font=temas.fonte(8))
+            cv.create_image(xs[i], y, image=img_ponto(self, tipo, sup))
+        # o controle (por cima de tudo), com as duas setinhas para trás
+        cv.create_image(xs[ia], y, image=img_ponto(self, 'alvo', sup))
+        s3 = px(4)
+        for dx in (-px(4), px(3)):
+            cx = xs[ia] + dx
+            cv.create_polygon(cx + s3, y - s3 - 1, cx + s3, y + s3 + 1, cx - s3, y, fill='#ffffff', outline='')
+        try:
+            if cv.focus_get() is cv and not getattr(self, '_tl_mouse', False):   # só para quem usa o teclado
+                r = px(18)
+                cv.create_rectangle(xs[ia] - r, y - r, xs[ia] + r, y + r, outline=laranja, width=max(1, px(1)))
+        except (tk.TclError, KeyError):
+            pass
+        etiqueta(self._repouso, t('tag_tudo_concluido') if plano.concluida else t('tag_voce_esta'), c['fraco'], False)
+        if n:
+            etiqueta(ia, t('tag_recomeca'), laranja, True, negrito=True)
+        self._animar_seta()
 
     @staticmethod
-    def _texto_bt_voltar(chave, n):
-        mapa = core.nome_do_mapa(chave)
-        if n == 0:
-            return t('bt_recomecar_atual', mapa=mapa)
-        return t('bt_voltar_1', mapa=mapa) if n == 1 else t('bt_voltar_n', n=n, mapa=mapa)
+    def _desenhar_cadeado(cv, x, y, c, sup):
+        """Cadeadinho no lugar da bolinha (missão que não volta neste save)."""
+        a, b = px(6), px(5)
+        cv.create_rectangle(x - px(9), y - px(11), x + px(9), y + px(10), fill=sup, outline='')
+        cv.create_arc(x - b + 1, y - px(9), x + b - 1, y + px(3), start=0, extent=180, style='arc',
+                      outline=c['fraco'], width=max(1, px(2)))
+        cv.create_rectangle(x - a, y - px(2), x + a, y + px(7), fill=c['fraco'], outline='')
+
+    def _animar_seta(self):
+        """Enquanto ninguém mexeu: setinhas à esquerda do controle mostram para onde arrastar."""
+        cv = self.tl
+        if getattr(self, '_seta_job', None):
+            try:
+                self.after_cancel(self._seta_job)
+            except tk.TclError:
+                pass
+            self._seta_job = None
+        try:
+            cv.delete('seta')
+            if getattr(self, '_pv', None) is None or self.n_voltar != 0 or self.quantidade_escolhida \
+                    or self._pv[2] < 1:
+                return
+            largura = cv.winfo_width()
+        except (tk.TclError, AttributeError):
+            return
+        x0 = self._x_da_missao(self._repouso, self._pontos_da_linha(self._pv[1]), largura) - px(26)
+        y, laranja = px(40) - px(26), temas.cor('voltar')
+        parado = temas.menos_animacoes()
+        fase = 0.5 if parado else (time.perf_counter() % 1.2) / 1.2
+        for k in range(3):
+            x = x0 - k * px(10) - (0 if parado else fase * px(10))
+            d = px(5)
+            cv.create_line(x + d, y - d, x, y, x + d, y + d, fill=laranja, width=max(2, px(2)), tags='seta',
+                           capstyle='round', joinstyle='round')
+        if not parado:
+            self._seta_job = self._root().after(40, self._animar_seta)
 
     def mudar_n(self, n):
         """Botões − / + e o controle deslizante do "Voltar missões"."""
         if getattr(self, '_pv', None) is None or self._pv[0] != self.foco:
             return
         self.quantidade_escolhida = True
-        n = max(self._pv[3], min(int(n), self._pv[2]))
+        pedido = int(n)
+        n = max(self._pv[3], min(pedido, self._pv[2]))
+        if pedido > n and self._travadas and n == self._pv[2]:
+            self._tentou_travada(max(self._travadas))       # a 1ª missão travada antes do limite
         if n != self.n_voltar:
             self.n_voltar = n
             self._preencher_voltar()
@@ -2464,8 +3054,6 @@ class App(tk.Tk):
         self.verificacao = diagnostico.verificar(self.save_atual, self.raiz)
         if not self.verificacao.avisos:
             self.avisos_aceitos = False
-        if any(i.tipo == 'onedrive' for i in self.verificacao.itens) and self.uma_vez('onedrive'):
-            self.falar(self.zoeira.onedrive(), livre=True, perto=self.cartoes[0])
         self.mostrar_status_verificacao(self.verificacao)
         return self.verificacao
 
@@ -2474,6 +3062,7 @@ class App(tk.Tk):
         self.verificar_permissao()
         self.verificar_agora()
         self.atualizar_saves()
+        self.fazer_emergencia()
 
     def mostrar_status_verificacao(self, r):
         if self.bloqueado:
@@ -2508,9 +3097,44 @@ class App(tk.Tk):
             self.dica_detalhes.pack_forget()
         self.atualizar_passos()
 
+    def operacoes_pendentes(self):
+        try:
+            return core.listar_operacoes(self.raiz)
+        except (OSError, ValueError, core.sqlite3.Error) as erro:
+            registro.log_erro('Diário de operações', erro)
+            return None
+
+    def operacao_bloqueia(self, save):
+        if save is None:
+            return False
+        pendentes = self.operacoes_pendentes()
+        alvo = core.normalizar_alvo(save.pasta)
+        return pendentes is None or alvo in {core.normalizar_alvo(p) for p in self.recuperacoes_pendentes} or any(
+            op['alvo'] == alvo for op in pendentes)
+
+    def mostrar_recuperacao_pendente(self):
+        if self.recuperacoes_pendentes or self.operacoes_pendentes() != []:
+            self.bt_recuperar_pendente.pack(anchor='w', pady=(0, px(6)), before=self.fim_avisos)
+        else:
+            self.bt_recuperar_pendente.pack_forget()
+
+    def abrir_recuperacao_pendente(self):
+        if any(isinstance(w, (JanelaOperacoes, JanelaRecuperacao)) for w in self.winfo_children()):
+            return
+        pendentes = self.operacoes_pendentes()
+        if pendentes is None:
+            messagebox.showwarning(TITULO, t('interrupcao_bloqueio'), parent=self)
+        elif pendentes:
+            JanelaOperacoes(self, pendentes)
+        elif self.recuperacoes_pendentes:
+            JanelaRecuperacao(self)
+
     def abrir_verificacao(self):
+        """Botão "Ver detalhes"."""
         if not any(isinstance(w, JanelaVerificacao) for w in self.winfo_children()):
-            JanelaVerificacao(self, 'info', self.verificar_agora())
+            janela = JanelaVerificacao(self, 'info', self.verificar_agora())
+            if not getattr(self, 'primeira_abertura', False):
+                self.falar(self.zoeira.achar('R15'), janela=janela)
 
     def checar_antes(self, parent=None):
         """Antes de alterar o save: se algo impede, mostra a verificação; senão segue sem incomodar."""
@@ -2541,12 +3165,29 @@ class App(tk.Tk):
                 diagnostico.reabrir_onedrive(self.onedrive_fechado)
             self.onedrive_fechado = None
 
-    def abrir_logs(self):
-        pasta = registro.pasta()
-        if os.path.isdir(pasta):
-            os.startfile(pasta)
-        else:
-            messagebox.showinfo(TITULO, t('sem_logs'))
+    def abrir_pasta_no_explorador(self, pasta, tipo, parent=None):
+        """Abre a pasta sem confundir falha do Explorer com falha de gravação."""
+        caminho = os.path.abspath(pasta)
+        try:
+            if not os.path.isdir(caminho):
+                raise FileNotFoundError(caminho)
+            if len(caminho) >= 260:
+                curto = registro._nome_curto(caminho)
+                if curto and len(curto) < len(caminho):
+                    caminho_explorer = curto
+                else:
+                    caminho_explorer = caminho
+            else:
+                caminho_explorer = caminho
+            os.startfile(caminho_explorer)
+        except OSError as erro:
+            registro.log_erro(t('texto_cotw_app_2648'), erro)
+            if messagebox.askyesno(TITULO, t('pasta_falha_abrir', tipo=t(tipo), pasta=caminho), parent=parent or self):
+                self.clipboard_clear()
+                self.clipboard_append(caminho)
+
+    def abrir_logs(self, parent=None):
+        self.abrir_pasta_no_explorador(registro.pasta(), 'pasta_tipo_logs', parent)
 
     def mostrar_erro(self, erro, contexto, prefixo=None, parent=None):
         """Janela de erro com a causa encontrada (quando der) e o botão "Copiar detalhes"."""
@@ -2560,7 +3201,10 @@ class App(tk.Tk):
         causa = None
         if isinstance(erro, OSError) or isinstance(getattr(erro, 'original', None), OSError):
             causa = diagnostico.descobrir_causa(erro, getattr(erro, 'caminho', None), caminho_do_programa())
-        return JanelaErro(self, mensagem, causa, erro, contexto, parent=parent)
+        pendente = self.operacao_bloqueia(self.save_atual)
+        if pendente:
+            self.mostrar_recuperacao_pendente()
+        return JanelaErro(self, mensagem, causa, erro, contexto, parent=parent, pendente=pendente)
 
     # --------------------------------------------- Acesso Controlado a Pastas
     def verificar_permissao(self):
@@ -2572,7 +3216,7 @@ class App(tk.Tk):
             self.faixa.pack_forget()
             core.migrar_pasta_antiga(self.raiz)
         else:
-            registro.log_erro('Não foi possível gravar na pasta do programa', erro)
+            registro.log_erro(t('texto_cotw_app_2680'), erro)
             causa = diagnostico.descobrir_causa(erro, self.raiz, caminho_do_programa())
             if causa.cfa_confirmado:
                 titulo, texto = self.zoeira.texto('C01'), self.zoeira.texto('C02')
@@ -2614,6 +3258,7 @@ class App(tk.Tk):
     def testar_de_novo(self, parent=None):
         if self.verificar_permissao():
             self.recarregar()
+            self.fazer_emergencia()
             if self.janelas_visuais:
                 self.falar(self.zoeira.defender_liberado(), livre=True, perto=self.cartoes[0])
             else:
@@ -2628,7 +3273,7 @@ class App(tk.Tk):
     # ---------------------------------------------------------------- saves
     @staticmethod
     def plataforma_de(s):
-        return s.plataforma if s.plataforma in ('Steam', 'Epic') else 'Outra'
+        return s.plataforma if s.plataforma in PLATAFORMAS[:-1] else 'Outra'
 
     def saves_da(self, plat):
         return [s for s in self.saves if self.plataforma_de(s) == plat]
@@ -2709,7 +3354,11 @@ class App(tk.Tk):
     def _ao_voltar_para_a_janela(self, evento):
         # Só quando a janela principal volta a ficar ativa (ex.: depois de jogar), no máximo a cada 3 s,
         # e nunca com outra janela do app aberta por cima.
-        if evento.widget is not self or self.grab_current() is not None:
+        try:
+            presa = self.grab_current()
+        except KeyError:
+            return            # uma janela está acabando de fechar
+        if evento.widget is not self or presa is not None:
             return
         agora = time.monotonic()
         if agora - self._ultima_releitura < 3:
@@ -2924,7 +3573,7 @@ class App(tk.Tk):
         n = len(core.listar_backups(s, self.raiz))
         partes.append(t('n_backups', n=n) if n else t('nenhum_backup_ainda'))
         n_save = len(core.listar_backups_save(s, self.raiz))
-        partes.append(t('n_backups_save', n=n_save) if n_save else t('nenhum_backup_save'))
+        partes.append(t('n_backups_save', n=n_save) if n_save else icones.separar(t('nenhum_backup_save'))[1])
         if n or n_save:
             partes.append(t('espaco_backups', tamanho=idiomas.tamanho(core.tamanho_dos_backups(s, self.raiz))))
         self.info.config(text='  ·  '.join(partes), fg=temas.cor('fraquinho'))
@@ -2932,8 +3581,8 @@ class App(tk.Tk):
             self.foco = None
         self.atualizar_passos()
 
-    def resumo_historia(self, chave):
-        """(concluídas, total) da história do mapa, ou None se não houver dados."""
+    def resumo_progresso(self, chave):
+        """Conta história e secundárias visíveis separadamente, quando o mapa tem dados."""
         if self.dados_save is None:
             return None
         try:
@@ -2942,7 +3591,13 @@ class App(tk.Tk):
             return None
         if plano is None:
             return None
-        return sum(1 for m in plano.historia if m.estado == core.CONCLUIDA), len(plano.historia)
+        secundarias = [m for m in plano.missoes.values() if m.tipo == 'S' and m.visivel]
+        return tuple((sum(m.estado == core.CONCLUIDA for m in grupo), len(grupo))
+                     for grupo in (plano.historia, secundarias))
+
+    def resumo_historia(self, chave):
+        resumo = self.resumo_progresso(chave)
+        return resumo[0] if resumo else None
 
     def mostrar_mapas(self, mapas):
         self.mapas = {m.chave: m for m in mapas or []}
@@ -2950,7 +3605,7 @@ class App(tk.Tk):
             vazio = t('passo3_sem_save')
         else:
             vazio = t('passo3_vazio')
-        historias = {m.chave: self.resumo_historia(m.chave) for m in mapas or [] if not m.resetado}
+        historias = {m.chave: self.resumo_progresso(m.chave) for m in mapas or [] if not m.resetado}
         self.mudados = {}
         if self.dados_save is not None:
             for m in mapas or []:
@@ -2962,14 +3617,46 @@ class App(tk.Tk):
                     ids = []
                 if ids:
                     self.mudados[m.chave] = ids
-        self.lista.mostrar(mapas or [], vazio, historias, alertas=set(self.mudados))
+        self.lista.mostrar(mapas or [], vazio, historias, alertas=set(self.mudados),
+                           em_breve=core.mapas_em_breve() if mapas else ())
 
     # ---------------------------------------------------------------- ações
-    def _pode_alterar(self, parent=None):
+    def _pode_alterar(self, parent=None, save=None, so_copia=False):
+        """Confere tudo antes de mexer no save (so_copia=True: só vai ler o save para um backup)."""
+        save = save or self.save_atual
+        self.esperar_emergencia()
+        if self.operacao_bloqueia(save):
+            self.mostrar_recuperacao_pendente()
+            messagebox.showwarning(TITULO, t('interrupcao_bloqueio'), parent=parent or self)
+            return False
         if not self.verificar_permissao():
             messagebox.showwarning(TITULO, t('aviso_usar_faixa'), parent=parent)
             return False
-        return self.checar_antes(parent)
+        if not self.checar_antes(parent):
+            return False
+        return so_copia or self._microsoft_ok(save, parent)
+
+    def _microsoft_ok(self, save, parent=None):
+        """Primeira mudança num save da Microsoft Store: avisa e faz um backup completo antes."""
+        if save is None or save.plataforma != 'Microsoft Store':
+            return True
+        avisados = idiomas.ler_config().get('microsoft_avisado')
+        avisados = avisados if isinstance(avisados, list) else []
+        chave = core.normalizar_alvo(save.pasta)
+        if chave in avisados:
+            return True
+        janela = JanelaMicrosoft(self, parent)
+        self.wait_window(janela)
+        if not janela.aceito:
+            return False
+        try:
+            core.fazer_backup_save_completo(save, self.raiz)
+        except (OSError, core.ErroSave) as e:
+            self.mostrar_erro(e, t('ms_titulo'), prefixo='nao_foi_possivel_backup_save', parent=parent)
+            return False
+        idiomas.salvar_config(microsoft_avisado=[*avisados, chave])
+        self.recarregar()
+        return True
 
     # Confirmação, "Pronto!" e apelido do backup em janelas próprias (os testes usam as caixinhas simples).
     janelas_visuais = True
@@ -2998,7 +3685,6 @@ class App(tk.Tk):
         if not sel:
             messagebox.showinfo(TITULO, t('ja_resetados'))
             return
-        self.falar(self.zoeira.botao_principal('resetar'), perto=self.bt_reset)
         if not self._pode_alterar():
             return
         nomes = '\n'.join(f'  • {core.nome_do_mapa(k)}' for k in sel)
@@ -3017,14 +3703,15 @@ class App(tk.Tk):
                                                        detalhes=detalhes), icon='warning')
         if not confirmado:
             return
+        progresso = [(core.nome_do_mapa(k), self.resumo_progresso(k)) for k in sel]
         registro.log(f'Reset pedido: {", ".join(core.nome_do_mapa(k) for k in sel)}')
         try:
             b = core.resetar_mapas(self.save_atual, sel, self.raiz)
         except (OSError, core.ErroSave) as e:
-            self.mostrar_erro(e, 'Reset de missões', prefixo='nao_foi_possivel_resetar')
+            self.mostrar_erro(e, t('texto_cotw_app_3138'), prefixo='nao_foi_possivel_resetar')
             self.recarregar()
             return
-        registro.log('Reset concluído.')
+        registro.log(t('texto_cotw_app_3141'))
         self.mexeu_nesta_abertura = True
         self.lista.selection_set(())
         self.recarregar()
@@ -3033,27 +3720,30 @@ class App(tk.Tk):
             if self.lista.exists(str(k)):
                 self.lista.see(str(k))
         if self.janelas_visuais:
-            self._desfazer_depois_da_mudanca(JanelaPronto(self, sel))
+            raro = self.zoeira.achar('R10', *(('R18',) if {0, 1}.intersection(sel) else ()))
+            janela = JanelaPronto(self, sel, b, progresso)
+            self.falar(raro, janela=janela)
+            self._desfazer_depois_da_mudanca(janela)
         else:
             messagebox.showinfo(TITULO, t('reset_ok', nomes=nomes))
 
-    def voltar_missoes(self):
-        """Botão "Voltar N missões em <mapa>"."""
+    def voltar_missoes(self, n=None):
+        """Botão "Recomeçar em <missão>" (ou, com n=0, "Recomeçar só esta missão")."""
         if self.save_atual is None or self.foco is None:
             messagebox.showinfo(TITULO, t('selecione_mapa'))
             return
-        chave, n = self.foco, self.n_voltar
-        self.falar(self.zoeira.botao_principal('voltar'), perto=self.bt_voltar)
+        chave, n = self.foco, self.n_voltar if n is None else n
         if not self._pode_alterar():
             return
         try:
             self.dados_save = core.Save.abrir(self.save_atual.arquivo)   # o save pode ter mudado
         except (OSError, core.ErroSave) as e:
-            self.mostrar_erro(e, 'Voltar missões', prefixo='nao_foi_possivel_voltar')
+            self.mostrar_erro(e, t('texto_cotw_app_3169'), prefixo='nao_foi_possivel_voltar')
             return
         plano = self.plano_do_foco()
         if plano is None or plano.alvo(n) is None or not (
-                voltar.minimo_seguro(self.dados_save, plano) <= n <= voltar.maximo_seguro(self.dados_save, plano)):
+                0 <= n <= voltar.maximo_seguro(self.dados_save, plano)) or (
+                n == 0 and voltar.minimo_seguro(self.dados_save, plano) != 0):
             messagebox.showwarning(TITULO, t('erro_voltar_invalido'))
             self.recarregar()
             return
@@ -3076,33 +3766,35 @@ class App(tk.Tk):
         try:
             b = voltar.voltar_missoes(self.save_atual, chave, n, self.raiz)
         except (OSError, core.ErroSave) as e:
-            self.mostrar_erro(e, 'Voltar missões', prefixo='nao_foi_possivel_voltar')
+            self.mostrar_erro(e, t('texto_cotw_app_3169'), prefixo='nao_foi_possivel_voltar')
             self.recarregar()
             return
-        self.n_voltar = 1
+        self.n_voltar = 0
         self.mexeu_nesta_abertura = True
         self.recarregar()
         self.avisar_resultado(b)
         if self.janelas_visuais:
-            self._desfazer_depois_da_mudanca(JanelaProntoVoltar(self, chave, nome_alvo, n))
+            ao_inicio = chave in (0, 1) and bool(plano.historia) and alvo.id == plano.historia[0].id
+            raro = self.zoeira.achar('R11', 'R17', *(('R18',) if ao_inicio else ()))
+            janela = JanelaProntoVoltar(self, chave, nome_alvo, n)
+            self.falar(raro, janela=janela)
+            self._desfazer_depois_da_mudanca(janela)
         else:
             messagebox.showinfo(TITULO, t('voltar_ok', mapa=core.nome_do_mapa(chave), nome=nome_alvo))
 
     def abrir_backups(self):
         if self.save_atual is not None:
             pasta = core.pasta_backups_do_save(self.save_atual, self.raiz)
-            if os.path.isdir(pasta):
-                os.startfile(pasta)
-                return
+            self.abrir_pasta_no_explorador(pasta, 'pasta_tipo_backups')
+            return
         messagebox.showinfo(TITULO, t('sem_backups'))
 
     def abrir_pasta_backups(self):
         """Pasta deste save no programa (tem Backups_MISSIONS e Backups_SAVE)."""
         if self.save_atual is not None:
             pasta = os.path.dirname(core.pasta_backups_do_save(self.save_atual, self.raiz))
-            if os.path.isdir(pasta):
-                os.startfile(pasta)
-                return
+            self.abrir_pasta_no_explorador(pasta, 'pasta_tipo_backups')
+            return
         messagebox.showinfo(TITULO, t('sem_backups'))
 
     def janela_restaurar(self):
@@ -3135,7 +3827,7 @@ class App(tk.Tk):
         if self.save_atual is None:
             messagebox.showinfo(TITULO, t('nenhum_save_escolhido'), parent=parent)
             return False
-        if not ja_verificado and not self._pode_alterar(parent=parent):
+        if not ja_verificado and not self._pode_alterar(parent=parent, so_copia=True):
             return False
         self.config(cursor='watch')
         self.update_idletasks()
@@ -3147,7 +3839,7 @@ class App(tk.Tk):
             b = core.fazer_backup_save_completo(self.save_atual, self.raiz, apelido=apelido)
         except (OSError, core.ErroSave) as e:
             self.config(cursor='')
-            self.mostrar_erro(e, 'Backup do save completo', prefixo='nao_foi_possivel_backup_save', parent=parent)
+            self.mostrar_erro(e, t('texto_cotw_app_3278'), prefixo='nao_foi_possivel_backup_save', parent=parent)
             return False
         finally:
             self.config(cursor='')
@@ -3162,39 +3854,11 @@ class App(tk.Tk):
                                           pasta=b.pasta), parent=parent)
         return True
 
-    def fazer_backup_de_todos(self, parent=None):
-        """Backup completo de todos os saves encontrados (primeira vez). Devolve (feitos, bytes, falhas)
-        ou (None, 0, 0) se não deu para começar."""
-        if self.bloqueado:
-            messagebox.showwarning(TITULO, t('aviso_usar_faixa'), parent=parent)
-            return None, 0, 0
-        if not self.checar_antes(parent=parent):
-            return None, 0, 0
-        feitos, tamanho, falhas = 0, 0, 0
-        self.config(cursor='watch')
-        try:
-            for s in list(self.saves):
-                try:
-                    b = core.fazer_backup_save_completo(s, self.raiz, apelido=t('apelido_todos'))
-                    feitos += 1
-                    tamanho += b.tamanho
-                except (OSError, core.ErroSave) as e:
-                    falhas += 1
-                    registro.log_erro(f'Backup de todos os saves: falhou em {s.pasta}', e)
-                if parent is not None:
-                    parent.update_idletasks()
-        finally:
-            self.config(cursor='')
-        self.backup_velho_aceito = False
-        self.recarregar()
-        return feitos, tamanho, falhas
-
     def abrir_backups_save(self):
         if self.save_atual is not None:
             pasta = core.pasta_backups_save_completo(self.save_atual, self.raiz)
-            if os.path.isdir(pasta):
-                os.startfile(pasta)
-                return
+            self.abrir_pasta_no_explorador(pasta, 'pasta_tipo_backups')
+            return
         messagebox.showinfo(TITULO, t('sem_backups_save', bt=idiomas.sem_icone(t('bt_backup_save'))))
 
     def janela_restaurar_save(self):
@@ -3215,9 +3879,12 @@ class CartaoModo(tk.Frame):
         c = temas.CORES[temas.atual()]
         super().__init__(pai, bg=c['sup2'], cursor='hand2')
         self.comando, self.ativo, self.marcado, self.cor = comando, True, False, cor
-        self.titulo = tk.Label(self, text=f'{icone}  {titulo}', bd=0, font=temas.fonte(10, 'bold'))
+        self.titulo = icones.Rotulo(self, text=f'{icone}  {titulo}', bd=0, font=temas.fonte(10, 'bold'))
         self.titulo.pack(pady=px(8))
-        self.sub = tk.Label(self)          # (sem subtítulo no visual novo; fica para compatibilidade)
+        # nome comprido (ex.: espanhol com letra grande) quebra em duas linhas em vez de sair cortado
+        self.titulo.configure(justify='center')
+        self.bind('<Configure>', lambda e: self.titulo.configure(wraplength=max(px(80), e.width - px(16))))
+        self.sub = icones.Rotulo(self)          # (sem subtítulo no visual novo; fica para compatibilidade)
         for w in (self, self.titulo):
             w.bind('<Button-1>', lambda e: self.ativo and self.comando())
             w.bind('<Enter>', lambda e: self._passar(True))
@@ -3310,14 +3977,15 @@ class ListaMapas(comp.AreaRolavel):
     def atualizar_dicas(self):
         pass
 
-    def mostrar(self, mapas, texto_vazio='', historias=None, alertas=()):
+    def mostrar(self, mapas, texto_vazio='', historias=None, alertas=(), em_breve=()):
         for w in self.dentro.winfo_children():
             w.destroy()
         self.linhas, self.ordem = {}, []
+        self.breves = []
         antes = self._sel
         self._sel = []
         if not mapas:
-            self.vazio = tk.Label(self.dentro, text=texto_vazio, bg=temas.cor('sup'), fg=temas.cor('fraco'),
+            self.vazio = icones.Rotulo(self.dentro, text=texto_vazio, bg=temas.cor('sup'), fg=temas.cor('fraco'),
                                   font=temas.fonte(9), pady=px(14), wraplength=px(300), justify='left')
             self.vazio.pack(fill='x')
             return
@@ -3328,6 +3996,10 @@ class ListaMapas(comp.AreaRolavel):
             linha.pack(fill='x')
             self.linhas[iid] = linha
             self.ordem.append(iid)
+        for m in em_breve:            # fora de self.linhas: não entra em seleção, "Marcar todos" nem contas
+            linha = LinhaEmBreve(self.dentro, m, self._clique_em_breve)
+            linha.pack(fill='x')
+            self.breves.append(linha)
         self._sel = [i for i in antes if i in self.linhas]
         self._redesenhar(forcar=True)
         if self.filtro != ('', False):
@@ -3366,9 +4038,28 @@ class ListaMapas(comp.AreaRolavel):
             texto = t('busca_nada')
             if zo is not None:
                 texto = (zo.texto('H06') if so_com_progresso and not busca else None) or zo.texto('H05')
-            self.vazio = tk.Label(self.dentro, text=texto, bg=temas.cor('sup'), fg=temas.cor('fraco'),
+            self.vazio = icones.Rotulo(self.dentro, text=texto, bg=temas.cor('sup'), fg=temas.cor('fraco'),
                                   font=temas.fonte(9), pady=px(14), wraplength=px(300))
             self.vazio.pack(fill='x')
+        self._mostrar_breves(busca, so_com_progresso)
+        if self.vazio is not None and any(l.winfo_manager() for l in self.breves):
+            self.vazio.destroy()
+            self.vazio = None
+
+    breves = ()
+
+    def _clique_em_breve(self, mapa):
+        app = self.winfo_toplevel()
+        if hasattr(app, 'mostrar_em_breve'):
+            app.mostrar_em_breve(mapa)
+
+    def _mostrar_breves(self, busca='', so_com_progresso=False):
+        for linha in self.breves:
+            linha.pack_forget()
+            if not so_com_progresso and (not busca or busca in _sem_acento(linha.mapa.nome)):
+                linha.pack(fill='x')
+        for linha in self.breves:
+            linha.desenhar()
 
     def _clique(self, iid):
         if not self.ativa:
@@ -3381,43 +4072,124 @@ class ListaMapas(comp.AreaRolavel):
             self._sel.remove(iid)
         else:
             self._sel.append(iid)
+        registro.log(f'Mapa {"marcado" if iid in self._sel else "desmarcado"}: {core.nome_do_mapa(int(iid))}')
         self._redesenhar()
         if self.ao_mudar:
             self.ao_mudar()
 
 
+class LinhaEmBreve(tk.Frame):
+    """Mapa anunciado que ainda não chegou ao jogo: tarja "EM BREVE", sem caixinha nem progresso."""
+
+    def __init__(self, pai, mapa, ao_clicar):
+        self.sup = temas.cor('sup')
+        super().__init__(pai, bg=self.sup, cursor='hand2', takefocus=True, highlightthickness=1,
+                         highlightbackground=self.sup, highlightcolor=temas.cor('destaque'))
+        self.mapa, self.ao_clicar = mapa, ao_clicar
+        self._hover = False
+        self.marca = tk.Frame(self, bg=self.sup, width=max(3, px(3)))
+        self.vao = icones.Rotulo(self, image=comp.img_vazia(self, self.sup, px(16), px(16)), bd=0, bg=self.sup)
+        self.nome = icones.Rotulo(self, text=mapa.nome, anchor='w', bd=0, bg=self.sup, font=temas.fonte(10))
+        self.tarja = icones.Rotulo(self, text=t('em_breve_tarja').upper(), bd=0, font=temas.fonte(8, 'bold'),
+                                   padx=px(7), pady=px(1))
+        self.marca.grid(row=0, column=0, sticky='ns')
+        self.vao.grid(row=0, column=1, padx=(px(8), px(6)), pady=px(10))
+        self.nome.grid(row=0, column=2, sticky='ew')
+        self.tarja.grid(row=0, column=4, sticky='e', padx=(px(5), px(10)))
+        tk.Frame(self, bg=temas.cor('borda'), height=1).grid(row=1, column=0, columnspan=5, sticky='ew')
+        self.columnconfigure(2, weight=1)
+        for w in (self, self.vao, self.nome, self.tarja):
+            w.bind('<Button-1>', lambda e: self.ao_clicar(self.mapa))
+            w.bind('<Enter>', lambda e: self._passar(True))
+            w.bind('<Leave>', lambda e: self._passar(False))
+        for tecla in ('<space>', '<Return>'):
+            self.bind(tecla, lambda e: (self.ao_clicar(self.mapa), 'break')[1])
+        comp.Dica(self, lambda: t('em_breve_dica', data=data_curta(self.mapa.chega)))
+        self.desenhar()
+
+    def _passar(self, dentro):
+        self._hover = dentro
+        self.desenhar()
+
+    def desenhar(self):
+        c = temas.CORES[temas.atual()]
+        lista = self.master.master.master
+        ativa = getattr(lista, 'ativa', True)
+        app = self.winfo_toplevel()
+        escolhida = getattr(app, 'em_breve', None) is self.mapa
+        bg = c['destaque_suave'] if escolhida else (c['hover'] if self._hover and ativa else c['sup'])
+        for w in (self, self.vao, self.nome):
+            w.configure(bg=bg)
+        self.vao.configure(image=comp.img_vazia(self, bg, px(16), px(16)))
+        self.marca.configure(bg=c['quente'] if escolhida else bg)
+        self.nome.configure(fg=c['texto'] if ativa else c['fraquinho'],
+                            font=temas.fonte(10, 'bold') if escolhida else temas.fonte(10))
+        self.tarja.configure(bg=c['quente_suave'], fg=c['quente'])
+
+
+def data_curta(dia):
+    """'8 de dezembro' / 'December 8' / '8 de diciembre'."""
+    return t('data_curta', dia=dia.day, mes=t(f'mes_{dia.month}'))
+
+
 class LinhaMapa(tk.Frame):
     def __init__(self, pai, iid, mapa, ao_clicar, historia=None, alerta=False):
         self.sup = temas.cor('sup')
-        super().__init__(pai, bg=self.sup, cursor='hand2')
+        super().__init__(pai, bg=self.sup, cursor='hand2', takefocus=True, highlightthickness=1,
+                         highlightbackground=self.sup, highlightcolor=temas.cor('destaque'))
         self.iid, self.mapa, self.ao_clicar, self.historia = iid, mapa, ao_clicar, historia
         self.alerta_atualizacao = alerta     # o jogo mudou missões deste mapa numa atualização
         self.marcada = self.focada = None
         self._hover = False
         self._caixinhas = None
         self.marca = tk.Frame(self, bg=self.sup, width=max(3, px(3)))      # barrinha verde do mapa escolhido
-        self.caixa = tk.Label(self, bd=0, bg=self.sup)
+        self.caixa = icones.Rotulo(self, bd=0, bg=self.sup)
         self.cor = self.marca                                               # (nome antigo)
-        self.nome = tk.Label(self, text=mapa.nome, anchor='w', bd=0, bg=self.sup, font=temas.fonte(10))
-        self.barra = tk.Label(self, bd=0, bg=self.sup)
-        self.n = tk.Label(self, anchor='e', bd=0, bg=self.sup, font=temas.fonte(8))
-        self.alerta = tk.Label(self, text='⚠' if alerta else '', bd=0, bg=self.sup, fg=temas.cor('aviso'),
+        self.nome = icones.Rotulo(self, text=mapa.nome, anchor='w', bd=0, bg=self.sup, font=temas.fonte(10))
+        self.progresso = tk.Frame(self, bg=self.sup)
+        self.barra = icones.Rotulo(self.progresso, bd=0, bg=self.sup)
+        self.barra_sec = icones.Rotulo(self.progresso, bd=0, bg=self.sup)
+        self.n = icones.Rotulo(self.progresso, anchor='w', bd=0, bg=self.sup, font=temas.fonte(8))
+        self.n_sec = icones.Rotulo(self.progresso, anchor='w', bd=0, bg=self.sup, font=temas.fonte(8))
+        for i, (texto, barra) in enumerate(((self.n, self.barra), (self.n_sec, self.barra_sec))):
+            texto.grid(row=i, column=0, sticky='w')
+            barra.grid(row=i, column=1, sticky='e', padx=(px(6), 0))
+        self.progresso.columnconfigure(0, minsize=px(83))
+        self.alerta = icones.Rotulo(self, text='⚠' if alerta else '', bd=0, bg=self.sup, fg=temas.cor('aviso'),
                                font=temas.fonte(9, 'bold'))
         self.marca.grid(row=0, column=0, sticky='ns')
         self.caixa.grid(row=0, column=1, padx=(px(8), px(6)), pady=px(7))
         self.nome.grid(row=0, column=2, sticky='ew')
         self.alerta.grid(row=0, column=3, padx=(px(4), 0))
-        self.barra.grid(row=0, column=4, padx=(px(6), px(6)))
-        self.n.grid(row=0, column=5, sticky='e', padx=(0, px(12)))
+        self.progresso.grid(row=0, column=4, sticky='e', padx=(px(5), px(10)))
+        tk.Frame(self, bg=temas.cor('borda'), height=1).grid(row=1, column=0, columnspan=5, sticky='ew')
         self.columnconfigure(2, weight=1)
-        self.columnconfigure(5, minsize=px(70))
         if alerta:
             comp.Dica(self.alerta, lambda: t('dica_mapa_atualizado'))
-        for w in (self, self.caixa, self.nome, self.alerta, self.barra, self.n):
+        for w in (self, self.caixa, self.nome, self.alerta, self.progresso, self.barra, self.n, self.barra_sec, self.n_sec):
             w.bind('<Button-1>', lambda e: self.ao_clicar(self.iid))
             w.bind('<Enter>', lambda e: self._passar(True))
             w.bind('<Leave>', lambda e: self._passar(False))
+        self.bind('<space>', self._ativar_teclado)
+        self.bind('<Return>', self._ativar_teclado)
+        self.bind('<Up>', lambda e: self._mover_teclado(-1))
+        self.bind('<Down>', lambda e: self._mover_teclado(1))
         comp.Dica(self.nome, self.dica)
+
+    def _ativar_teclado(self, _evento):
+        self.ao_clicar(self.iid)
+        return 'break'
+
+    def _mover_teclado(self, direcao):
+        linhas = [w for w in self.master.winfo_children() if isinstance(w, LinhaMapa) and w.winfo_ismapped()]
+        if self in linhas:
+            indice = linhas.index(self) + direcao
+            if 0 <= indice < len(linhas):
+                linha = linhas[indice]
+                linha.focus_set()
+                self.master.master.master.mostrar_linha(linha)
+        return 'break'
+
 
     def dica(self):
         m = self.mapa
@@ -3442,7 +4214,7 @@ class LinhaMapa(tk.Frame):
         c = temas.CORES[temas.atual()]
         destacada = (marcada if caixinhas else foco) and ativa
         bg = c['destaque_suave'] if destacada else (c['hover'] if self._hover and ativa else c['sup'])
-        for w in (self, self.caixa, self.nome, self.alerta, self.barra, self.n):
+        for w in (self, self.caixa, self.nome, self.alerta, self.progresso, self.barra, self.n, self.barra_sec, self.n_sec):
             w.configure(bg=bg, cursor='hand2' if ativa else '')
         m = self.mapa
         self.marca.configure(bg=c['destaque'] if foco and ativa else bg)
@@ -3458,17 +4230,32 @@ class LinhaMapa(tk.Frame):
         self.nome.configure(fg=c['fraco'] if m.resetado else texto_cor,
                             font=temas.fonte(10, 'bold') if destacada or (foco and ativa) else temas.fonte(10))
         if m.resetado:
-            self.barra.configure(image=comp.img_barra(self, 0, c['fraquinho'], bg, largura=px(56)))
+            self.barra.configure(image=comp.img_barra(self, 0, c['fraquinho'], bg, largura=px(46)))
             self.n.configure(text=t('mapa_resetado_curto'), fg=c['destaque'] if ativa else c['fraquinho'])
+            self.n_sec.grid_remove()
+            self.barra_sec.grid_remove()
             return
         if self.historia:
-            feitas, total = self.historia
+            (feitas, total), (sec_feitas, sec_total) = self.historia
             fracao = feitas / total if total else 0
             texto = t('hist_n', c=feitas, t=total)
+            chave_sem_sec = 'sec_nenhuma' if m.chave in (9, 10, 11, 12) else 'sec_nao_identificadas'
+            texto_sec = t('sec_n', c=sec_feitas, t=sec_total) if sec_total else t(chave_sem_sec)
         else:
             fracao = m.concluidas / m.total if m.total else 0
             texto = f'{m.concluidas}/{m.total}'
-        self.barra.configure(image=comp.img_barra(self, fracao, c['destaque'], bg, largura=px(56)))
+            sec_total = sec_feitas = 0
+            texto_sec = t('sec_nao_identificadas')
+        self.n_sec.configure(text=texto_sec, fg=c['fraco'] if ativa else c['fraquinho'])
+        self.n_sec.grid()
+        self.n_sec.grid_configure(columnspan=1 if sec_total else 2)
+        if sec_total:
+            self.barra_sec.configure(image=comp.img_barra(self, sec_feitas / sec_total, c['voltar'], bg,
+                                                          largura=px(46)))
+            self.barra_sec.grid()
+        else:
+            self.barra_sec.grid_remove()
+        self.barra.configure(image=comp.img_barra(self, fracao, c['destaque'], bg, largura=px(46)))
         self.n.configure(text=texto, fg=c['fraco'] if ativa else c['fraquinho'])
 
 
@@ -3488,13 +4275,15 @@ class Janela(tk.Toplevel):
         self._grab_anterior = self.grab_current()
         _modal(self)
         pai = parent or app
-        # aparece quando a montagem acabar (o comando fica na janela principal, ver animar_entrada)
-        self._root().after(0, lambda: self._aparecer(pai))
+        # Aparece quando a montagem acaba. A abertura é cancelada se a janela fechar antes.
+        self._abrir_tarefa = self.after(0, lambda: self._aparecer(pai))
         balao = getattr(app, 'balao', None)
-        if balao is not None and balao.aberto() and balao.fala is not None:
-            fala, perto = balao.fala, balao.perto
+        if balao is not None and balao.aberto() and not isinstance(self, JanelaRecado):
+            fala = balao.fala
             balao.fechar()
-            app.falar(fala, livre=True, perto=perto)    # volta quando a janela fechar
+            if _nivel(fala) != 'comum':               # só o que importa volta quando a janela fechar
+                balao.fila.insert(0, fala)
+                app.after(500, app.soltar_fila)
 
     def geometry(self, novo=None):
         """Igual ao do Tk, mas guarda o tamanho pedido (para centralizar antes de aparecer)."""
@@ -3523,10 +4312,19 @@ class Janela(tk.Toplevel):
             if animar:
                 animar_entrada(self)
             _modal(self)
+            self._aberta_em = time.perf_counter()
+            registro.log(f'Janela aberta: {type(self).__name__} ({self.title()})')
         except tk.TclError:
             pass
 
     def destroy(self):
+        try:
+            self.after_cancel(self._abrir_tarefa)
+        except (AttributeError, tk.TclError):
+            pass
+        if getattr(self, '_aberta_em', None) is not None:
+            registro.log(f'Janela fechada: {type(self).__name__} em {time.perf_counter() - self._aberta_em:.1f} s')
+            self._aberta_em = None
         anterior = getattr(self, '_grab_anterior', None)
         super().destroy()
         if anterior is not None and anterior is not self:
@@ -3537,76 +4335,326 @@ class Janela(tk.Toplevel):
                 pass
 
 
+class JanelaOperacoes(Janela):
+    def __init__(self, app, itens):
+        super().__init__(app, t('interrupcao_titulo'), redimensionar=True)
+        self.itens = itens
+        corpo = ttk.Frame(self, padding=px(18))
+        corpo.pack(fill='both', expand=True)
+        self.lista = tk.Listbox(corpo, height=min(6, len(itens)), width=64, exportselection=False,
+                                font=temas.fonte(10), bg=temas.cor('sup'), fg=temas.cor('texto'))
+        for op in itens:
+            save = core.descrever_pasta(op['alvo'])
+            acao = t('interrupcao_' + op.get('acao', 'save' if op['completo'] else 'missoes'))
+            self.lista.insert('end', t('interrupcao_data', save=save.nome_curto(), acao=acao,
+                                       data=idiomas.data_hora(datetime.datetime.fromisoformat(op['data']))))
+        self.lista.pack(fill='x')
+        self.lista.bind('<<ListboxSelect>>', self.atualizar)
+        self.explicacao = rotulo(corpo, '', tamanho=10, wraplength=px(540), justify='left')
+        self.explicacao.pack(fill='x', pady=px(10))
+        self.copia = rotulo(corpo, '', 'fraco', 9, wraplength=px(540), justify='left')
+        self.copia.pack(fill='x')
+        botoes = ttk.Frame(corpo)
+        botoes.pack(fill='x', pady=(px(12), 0))
+        self.acao = icones.Botao(botoes, style='Primario.TButton', command=self.resolver)
+        self.acao.pack(side='left')
+        icones.Botao(botoes, text=t('interrupcao_adiar'), command=self.destroy).pack(side='right')
+        self.protocol('WM_DELETE_WINDOW', self.destroy)
+        self.lista.selection_set(0)
+        self.atualizar()
+
+    def atualizar(self, _evento=None):
+        selecionado = self.lista.curselection()
+        if not selecionado:
+            self.acao.state(['disabled'])
+            return
+        self.item = self.itens[selecionado[0]]
+        try:
+            self.estado, self.impressao = core.estado_operacao(self.item)
+        except OSError as erro:
+            self.explicacao.config(text=str(erro))
+            self.acao.state(['disabled'])
+            return
+        detalhe = t('interrupcao_' + self.estado)
+        if self.estado == 'pendente' and self.item['completo'] and os.path.isdir(self.item['copia']):
+            if core.descrever_pasta(self.item['alvo']).plataforma == 'Steam':
+                detalhe = t('interrupcao_exemplo') + '\n\n' + detalhe
+        self.explicacao.config(text=detalhe)
+        self.copia.config(text=t('interrupcao_copia', pasta=self.item['copia']))
+        chave = {'verificada': 'interrupcao_reconhecer', 'sem_alterar': 'interrupcao_tentar'}.get(
+            self.estado, 'interrupcao_recuperar')
+        self.acao.config(text=t(chave))
+        self.acao.state(['!disabled'])
+
+    def resolver(self):
+        item, estado = self.item, self.estado
+        if estado in ('pendente', 'mudou') and not messagebox.askyesno(
+                TITULO, t('interrupcao_confirmar'), parent=self):
+            return
+        try:
+            if estado == 'verificada':
+                core.confirmar_operacao(self.app.raiz, item)
+            else:
+                core.resolver_operacao(self.app.raiz, item, self.impressao, retomar=estado == 'sem_alterar')
+        except (OSError, core.ErroSave, core.sqlite3.Error) as erro:
+            self.app.mostrar_erro(erro, t('interrupcao_titulo'), parent=self)
+            self.atualizar()
+            return
+        if estado != 'verificada':
+            chave = 'interrupcao_verificada' if estado == 'sem_alterar' else 'interrupcao_guardada'
+            messagebox.showinfo(TITULO, t(chave), parent=self)
+        self.destroy()
+        self.app.mostrar_recuperacao_pendente()
+        self.app.atualizar_saves()
+        if self.app.operacoes_pendentes() or self.app.recuperacoes_pendentes:
+            self.app.abrir_recuperacao_pendente()
+        else:
+            self.app._depois_do_aviso()
+
+
+class JanelaRecuperacao(Janela):
+    def __init__(self, app):
+        super().__init__(app, t('interrupcao_titulo'), redimensionar=True)
+        corpo = ttk.Frame(self, padding=px(20))
+        corpo.pack(fill='both', expand=True)
+        rotulo(corpo, t('rest_recuperacao_pendente', n=len(app.recuperacoes_pendentes)),
+               'aviso', wraplength=px(550), justify='left').pack(fill='x')
+        self.copias = [(alvo, copia) for alvo in app.recuperacoes_pendentes
+                       for copia in core.copias_da_restauracao(alvo)]
+        lista = self.lista = ttk.Treeview(corpo, columns=('save', 'copia'), show='headings',
+                                          selectmode='browse', height=6)
+        for nome, chave in (('save', 'rotulo_save'), ('copia', 'col_data')):
+            lista.heading(nome, text=t(chave))
+            lista.column(nome, width=px(220), stretch=True)
+        for i, (alvo, copia) in enumerate(self.copias):
+            save = core.descrever_pasta(alvo)
+            marca = os.path.basename(copia).rsplit('_', 1)[-1]
+            try:
+                data = datetime.datetime.strptime(marca, '%Y%m%d-%H%M%S-%f')
+                data = idiomas.data_hora(data, segundos=True)
+            except ValueError:
+                data = t('data_desconhecida')
+            lista.insert('', 'end', iid=str(i), values=(save.nome_curto(), data))
+        lista.pack(fill='both', expand=True, pady=px(8))
+        botoes = ttk.Frame(corpo)
+        botoes.pack(fill='x')
+        icones.Botao(botoes, text=t('interrupcao_recuperar'), command=self.recuperar).pack(side='left')
+        icones.Botao(botoes, text=t('interrupcao_adiar'), command=self.destroy).pack(side='right')
+
+    def recuperar(self):
+        selecionada = self.lista.selection()
+        if not selecionada:
+            return
+        alvo, copia = self.copias[int(selecionada[0])]
+        if not messagebox.askyesno(TITULO, t('rest_confirmar_copia'), parent=self):
+            return
+        try:
+            core.recuperar_copia_anterior(alvo, copia)
+        except (OSError, core.ErroSave) as erro:
+            self.app.mostrar_erro(erro, t('texto_cotw_app_3751'), parent=self)
+            return
+        self.app.recuperacoes_pendentes.remove(alvo)
+        self.app.mostrar_recuperacao_pendente()
+        self.app.avisos_discretos.append(t('rest_recuperada_ao_abrir'))
+        self.app.procurar_saves()
+        self.app.mostrar_avisos_discretos()
+        self.destroy()
+
+
+def _botao_backups(pai, opcoes):
+    """Botão único "Backups", que abre um menu. opcoes(): [(texto, comando, disponível)]."""
+    def abrir():
+        menu = tk.Menu(bt, tearoff=False)
+        for texto, comando, disponivel in opcoes():
+            menu.add_command(label=texto, command=comando, state='normal' if disponivel else 'disabled')
+        try:
+            menu.tk_popup(bt.winfo_rootx(), bt.winfo_rooty() - menu.winfo_reqheight())
+        finally:
+            menu.grab_release()
+    bt = icones.Botao(pai, text='📁 ' + t('bt_backups'), command=abrir)
+    bt.opcoes = opcoes
+    return bt
+
+
 class JanelaRestaurar(Janela):
-    """Lista os backups e mostra, para o escolhido, como cada mapa ficaria."""
+    """Lista os backups de missões e mostra, para o escolhido, como cada mapa ficaria."""
 
     def __init__(self, app, backups):
         super().__init__(app, t('rest_titulo'), redimensionar=True)
         self.backups = backups
         self.cache = {}
-        self.geometry(f'{px(920)}x{px(620)}')
-        self.minsize(px(760), px(480))
+        self.escopo = 'todas'
+        self.reserva = None
+        largura = min(px(1040), app.winfo_width() if app.winfo_width() > 1 else px(1040), app.winfo_screenwidth() - px(36))
+        altura = min(px(760), app.winfo_height() if app.winfo_height() > 1 else px(760), app.winfo_screenheight() - px(75))
+        self.geometry(f'{largura}x{altura}')
+        self.minsize(min(px(740), largura), min(px(540), altura))
+        self.ordem = sorted(range(len(backups)), key=lambda i: backups[i].quando, reverse=True)
 
         corpo = ttk.Frame(self, padding=px(20))
         corpo.pack(fill='both', expand=True)
-        rotulo(corpo, t('rest_titulo').upper(), negrito=True, tamanho=13).pack(anchor='w')
-        rotulo(corpo, app.zoeira.texto('K01') + '\n' + t('rest_intro'), 'fraco', 10, wraplength=px(860),
-               justify='left').pack(
-            fill='x', pady=(px(6), px(12)))
 
-        rotulo(corpo, t('rest_passo1'), negrito=True).pack(fill='x')
-        cima = ttk.Frame(corpo)
-        cima.pack(fill='x', pady=px(6))
+        # rodapé fixo
+        bts = ttk.Frame(corpo)
+        bts.pack(side='bottom', fill='x', pady=(px(12), 0))
+        self.bt_backups = _botao_backups(bts, self._opcoes_de_pastas)
+        self.bt_backups.pack(side='left')
+        self.bt_restaurar = icones.Botao(bts, text=t('rest_bt_todas'), style='Primario.TButton', command=self.restaurar)
+        self.bt_restaurar.pack(side='right')
+        icones.Botao(bts, text=t('bt_cancelar'), command=self.destroy).pack(side='right', padx=px(8))
+        self.resumo = rotulo(corpo, '', 'fraco', 9, wraplength=max(px(420), largura - px(45)), justify='left')
+        self.resumo.pack(side='bottom', fill='x', pady=(px(4), 0))
+
+        topo = ttk.Frame(corpo)
+        topo.pack(fill='x', pady=(0, px(10)))
+        rotulo(topo, t('rest_titulo'), negrito=True, tamanho=15).pack(side='left')
+        icones.Botao(topo, text=t('link_como_desfazer'), command=self.mostrar_ajuda).pack(side='right')
+        escolhas = ttk.Frame(corpo)
+        escolhas.pack(fill='x', pady=(0, px(12)))
+        for coluna, (nome, texto, explica) in enumerate((('todas', 'rest_todas_reservas', 'rest_todas_explica'),
+                                                         ('uma', 'rest_uma_reserva', 'rest_uma_explica'))):
+            escolhas.columnconfigure(coluna, weight=1, uniform='e')
+            lado = (0, px(6)) if coluna == 0 else (px(6), 0)
+            bt = icones.Botao(escolhas, text=t(texto), command=lambda n=nome: self.definir_escopo(n))
+            bt.grid(row=0, column=coluna, sticky='ew', padx=lado)
+            rotulo(escolhas, t(explica), 'fraco', 9, wraplength=largura // 2 - px(40), justify='left').grid(
+                row=1, column=coluna, sticky='w', padx=lado, pady=(px(4), 0))
+            setattr(self, f'bt_{nome}', bt)
+
+        meio = ttk.Frame(corpo)
+        meio.pack(fill='x')
+        # lista de reservas (só em "Uma reserva")
+        self.painel_reserva = ttk.Frame(meio)
+        rotulo(self.painel_reserva, t('rest_clique_reserva'), negrito=True).pack(anchor='w')
+        caixa = ttk.Frame(self.painel_reserva)
+        caixa.pack(fill='both', expand=True, pady=px(6))
+        self.recentes = self._reservas_com_backup()      # [(chave, índice do backup mais novo)]
+        self.seletor = ttk.Treeview(caixa, columns=('reserva', 'data'), show='headings', selectmode='browse', height=6)
+        for col, chave, larg in (('reserva', 'col_mapa', 190), ('data', 'col_data', 130)):
+            self.seletor.heading(col, text=t(chave))
+            self.seletor.column(col, width=px(larg), anchor='w', stretch=(col == 'reserva'))
+        for k, indice in self.recentes:
+            self.seletor.insert('', 'end', iid=str(k),
+                                values=(core.nome_do_mapa(k), idiomas.data_hora(backups[indice].quando)))
+        barra0 = ttk.Scrollbar(caixa, orient='vertical', command=self.seletor.yview)
+        self.seletor.configure(yscrollcommand=barra0.set)
+        barra0.pack(side='right', fill='y')
+        self.seletor.pack(side='left', fill='both', expand=True)
+        self.seletor.bind('<<TreeviewSelect>>', self.escolher_reserva)
+
+        self.painel_backups = ttk.Frame(meio)
+        self.painel_backups.pack(side='left', fill='both', expand=True)
+        self.titulo_backups = rotulo(self.painel_backups, '', negrito=True)
+        self.titulo_backups.pack(fill='x')
+        cima = ttk.Frame(self.painel_backups)
+        cima.pack(fill='both', expand=True, pady=px(6))
         self.lista = ttk.Treeview(cima, columns=('data', 'hora', 'oque'), show='headings',
                                   selectmode='browse', height=6)
         for col, chave, larg, anc in [('data', 'col_data', 100, 'center'), ('hora', 'col_hora', 80, 'center'),
-                                      ('oque', 'col_motivo', 600, 'w')]:
+                                      ('oque', 'col_motivo', 320, 'w')]:
             self.lista.heading(col, text=t(chave))
             self.lista.column(col, width=px(larg), anchor=anc, stretch=(col == 'oque'))
         self.lista.tag_configure('original', background=temas.cor('destaque_suave'),
                                  foreground=temas.cor('destaque'), font=temas.fonte(10, 'bold'))
-        # O backup original (🔒, de antes do primeiro uso) fica sempre em cima, destacado.
-        ordem = sorted(range(len(backups)), key=lambda i: (not backups[i].protegido, i))
-        for i in ordem:
-            b = backups[i]
-            if b.protegido:
-                motivo, tags = f'🔒 {t("backup_original")}   ·   {b.titulo}', ('original',)
-            else:
-                motivo, tags = b.titulo, ()
-            self.lista.insert('', 'end', iid=str(i), tags=tags,
-                              values=(idiomas.data(b.quando), f'{b.quando:%H:%M:%S}', motivo))
         barra = ttk.Scrollbar(cima, orient='vertical', command=self.lista.yview)
         self.lista.configure(yscrollcommand=barra.set)
-        self.lista.pack(side='left', fill='x', expand=True)
-        barra.pack(side='left', fill='y')
+        barra.pack(side='right', fill='y')
+        self.lista.pack(side='left', fill='both', expand=True)
         self.lista.bind('<<TreeviewSelect>>', lambda e: self.mostrar_detalhes())
-        rotulo(corpo, t('rest_original_nota'), 'destaque', 9, wraplength=px(860), justify='left').pack(fill='x')
-        rotulo(corpo, t('limite_backups', n=core.LIMITE_MISSOES), 'fraquinho', 9).pack(fill='x')
+        rotulo(corpo, t('limite_backups', n=core.LIMITE_MISSOES), 'fraquinho', 9,
+               wraplength=largura - px(45), justify='left').pack(fill='x')
 
-        rotulo(corpo, t('rest_passo2'), negrito=True).pack(fill='x', pady=(px(12), 0))
-        baixo = ttk.Frame(corpo)
-        baixo.pack(fill='both', expand=True, pady=px(6))
-        self.det = ttk.Treeview(baixo, columns=('mapa', 'agora', 'backup'), show='headings', selectmode='none')
+        rotulo(corpo, t('rest_o_que_muda'), negrito=True).pack(fill='x', pady=(px(8), 0))
+        self.baixo = ttk.Frame(corpo)
+        self.baixo.pack(fill='both', expand=True, pady=px(6))
+        self.sem_backup = rotulo(self.baixo, t('rest_clique_backup'), 'fraco')
+        self.det = ttk.Treeview(self.baixo, columns=('mapa', 'agora', 'backup'), show='headings', selectmode='none',
+                                height=4)
         for col, chave, larg, anc in [('mapa', 'col_mapa', 300, 'w'), ('agora', 'col_agora', 250, 'center'),
                                       ('backup', 'col_depois', 250, 'center')]:
             self.det.heading(col, text=t(chave))
             self.det.column(col, width=px(larg), anchor=anc, stretch=True)
         self.det.tag_configure('diferente', background=temas.cor('diferente_fundo'))
-        barra2 = ttk.Scrollbar(baixo, orient='vertical', command=self.det.yview)
-        self.det.configure(yscrollcommand=barra2.set)
-        self.det.pack(side='left', fill='both', expand=True)
-        barra2.pack(side='left', fill='y')
-        self.resumo = ttk.Label(corpo, text='', style='Fraco.TLabel')
-        self.resumo.pack(fill='x')
-
-        bts = ttk.Frame(corpo)
-        bts.pack(side='bottom', fill='x', pady=(px(12), 0), before=corpo.winfo_children()[0])
-        ttk.Button(bts, text=t('bt_restaurar_este'), style='Primario.TButton', command=self.restaurar).pack(side='left')
-        ttk.Button(bts, text=t('bt_abrir_pasta_backup'), command=self.abrir_pasta).pack(side='left', padx=px(8))
-        ttk.Button(bts, text=t('bt_fechar'), command=self.destroy).pack(side='right')
-
-        self.lista.selection_set('0')
+        self.barra_det = ttk.Scrollbar(self.baixo, orient='vertical', command=self.det.yview)
+        self.det.configure(yscrollcommand=self.barra_det.set)
+        self.definir_escopo('todas')
         _centralizar(self, app)
+
+    def _ler(self, b):
+        """Mapas guardados no backup (None se ele não abre)."""
+        if b.pasta not in self.cache:
+            try:
+                self.cache[b.pasta] = {m.chave: m for m in core.mapas_do_backup(b)}
+            except (OSError, core.ErroSave) as e:
+                registro.log_erro('Backup de missões ilegível', e)
+                self.cache[b.pasta] = None
+        return self.cache[b.pasta]
+
+    def _reservas_com_backup(self):
+        """Todas as reservas com backup: primeiro as mexidas há menos tempo."""
+        achadas = {}
+        for i in self.ordem:
+            for k in self.backups[i].chaves:
+                achadas.setdefault(k, i)
+        for i in self.ordem:
+            if self.backups[i].protegido:
+                for k in sorted(self._ler(self.backups[i]) or (), key=core.nome_do_mapa):
+                    achadas.setdefault(k, i)
+        return list(achadas.items())
+
+    def _opcoes_de_pastas(self):
+        base = core.pasta_backups_do_save(self.app.save_atual, self.app.raiz)
+        return [(t('abrir_backups_tipo'), self.abrir_pastas, True),
+                (t('abrir_backups_uma'), lambda: self.abrir_pastas('Single_Reserve'),
+                 os.path.isdir(os.path.join(base, 'Single_Reserve'))),
+                (t('abrir_backups_varias'), lambda: self.abrir_pastas('Multi_Reserve'),
+                 os.path.isdir(os.path.join(base, 'Multi_Reserve'))),
+                (t('abrir_backup_selecionado'), self.abrir_pasta, self.backup_escolhido() is not None)]
+
+    def mostrar_ajuda(self):
+        JanelaComoDesfazer(self.app)
+
+    def definir_escopo(self, escopo):
+        self.escopo = escopo
+        uma = escopo == 'uma'
+        self.bt_uma.configure(style='Primario.TButton' if uma else 'TButton')
+        self.bt_todas.configure(style='TButton' if uma else 'Primario.TButton')
+        if uma:
+            self.painel_reserva.pack(side='left', fill='both', padx=(0, px(14)), before=self.painel_backups)
+        else:
+            self.painel_reserva.pack_forget()
+        self._encher_lista()
+
+    def _encher_lista(self):
+        """Backups que valem para a escolha atual (o original sempre entra, marcado)."""
+        self.lista.delete(*self.lista.get_children())
+        reserva = self.reserva_escolhida()
+        if self.escopo == 'todas' or reserva is not None:
+            for i in self.ordem:
+                b = self.backups[i]
+                if reserva is not None and not b.protegido and b.chaves and reserva not in b.chaves:
+                    continue
+                if reserva is not None and b.protegido and reserva not in (self._ler(b) or ()):
+                    continue
+                if b.protegido:
+                    motivo, tags = f'{t("etiqueta_original")} · {b.titulo}', ('original',)
+                else:
+                    motivo, tags = b.titulo, ()
+                self.lista.insert('', 'end', iid=str(i), tags=tags,
+                                  values=(idiomas.data(b.quando), f'{b.quando:%H:%M:%S}', motivo))
+        self.mostrar_detalhes()
+
+    def escolher_reserva(self, _evento=None):
+        selecao = self.seletor.selection()
+        if selecao and self.escopo == 'uma':
+            self.reserva = int(selecao[0])
+            self._encher_lista()
+
+    def abrir_pastas(self, categoria=None):
+        pasta = core.pasta_backups_do_save(self.app.save_atual, self.app.raiz)
+        if categoria:
+            pasta = os.path.join(pasta, categoria)
+        self.app.abrir_pasta_no_explorador(pasta, 'pasta_tipo_backups', self)
 
     def backup_escolhido(self):
         sel = self.lista.selection()
@@ -3620,23 +4668,58 @@ class JanelaRestaurar(Janela):
             return t('txt_resetado', t=m.total)
         return t('txt_progresso', c=m.concluidas, t=m.total, a=m.em_andamento)
 
+    def reserva_escolhida(self):
+        return self.reserva if self.escopo == 'uma' else None
+
+    def _mostrar_tabela(self, mostrar):
+        if mostrar:
+            self.sem_backup.pack_forget()
+            self.barra_det.pack(side='right', fill='y')
+            self.det.pack(side='left', fill='both', expand=True)
+        else:
+            self.det.pack_forget()
+            self.barra_det.pack_forget()
+            self.sem_backup.pack(anchor='w', pady=px(6))
+
     def mostrar_detalhes(self):
+        reserva = self.reserva_escolhida()
+        self.titulo_backups.config(text=t('rest_backups_da_reserva', mapa=core.nome_do_mapa(reserva))
+                                   if reserva is not None else
+                                   t('rest_backups_missoes' if self.escopo == 'todas' else 'rest_o_que_backups'))
+        self.bt_restaurar.config(text=t('rest_bt_reserva_nome', mapa=core.nome_do_mapa(reserva))
+                                 if reserva is not None else
+                                 t('rest_bt_todas' if self.escopo == 'todas' else 'rest_bt_reserva'))
         b = self.backup_escolhido()
+        self.bt_restaurar.state(['disabled'])
         self.det.delete(*self.det.get_children())
+        self.resumo.config(text='')
         if b is None:
+            self.sem_backup.config(text=t('rest_clique_reserva_antes' if self.escopo == 'uma' and reserva is None
+                                          else 'rest_clique_backup'))
+            self._mostrar_tabela(False)
             return
-        if b.pasta not in self.cache:
-            try:
-                self.cache[b.pasta] = {m.chave: m for m in core.mapas_do_backup(b)}
-            except (OSError, core.ErroSave) as e:
-                self.cache[b.pasta] = None
-                self.resumo.config(text=t('backup_ilegivel', erro=e))
-        no_backup = self.cache[b.pasta]
+        no_backup = self._ler(b)
+        problema = None
         if no_backup is None:
+            problema = t('backup_ilegivel', erro='')
+        elif reserva is not None and reserva not in no_backup:
+            problema = t('rest_reserva_incompativel')
+        elif reserva is not None:
+            try:
+                core.montar_restauracao_reserva(core.Save.abrir(self.app.save_atual.arquivo),
+                                                core.Save.abrir(b.arquivo), reserva)
+            except (OSError, core.ErroSave) as e:
+                problema = str(e)
+        if problema:
+            self.sem_backup.config(text=problema)
+            self._mostrar_tabela(False)
             return
+        self._mostrar_tabela(True)
+        self.bt_restaurar.state(['!disabled'])
         agora = self.app.mapas
         mudam = 0
-        for k in sorted(set(agora) | set(no_backup)):
+        chaves = [reserva] if reserva is not None else sorted(set(agora) | set(no_backup))
+        for k in chaves:
             a, d = agora.get(k), no_backup.get(k)
             ta, td = self._texto(a), self._texto(d)
             diferente = ta != td
@@ -3644,38 +4727,57 @@ class JanelaRestaurar(Janela):
             self.det.insert('', 'end', values=(core.nome_do_mapa(k), ta, td),
                             tags=('diferente',) if diferente else ())
         texto = t('nenhum_muda') if not mudam else t('n_mudam', n=mudam)
+        if reserva is not None:
+            texto = t('rest_efeito_reserva', mapa=core.nome_do_mapa(reserva))
         if b.protegido:
             texto = self.app.zoeira.texto('K02') + '  ' + texto
         self.resumo.config(text=texto)
 
     def abrir_pasta(self):
         b = self.backup_escolhido()
-        if b and os.path.isdir(b.pasta):
-            os.startfile(b.pasta)
+        if b:
+            self.app.abrir_pasta_no_explorador(b.pasta, 'pasta_tipo_backups', self)
 
     def restaurar(self):
         b = self.backup_escolhido()
-        if b is None:
+        if b is None or self.bt_restaurar.instate(['disabled']):
             return
         if not self.app._pode_alterar(parent=self):
             return
-        if not messagebox.askyesno(TITULO, t('confirmar_restaurar', save=self.app.save_atual.nome_curto(),
-                                             quando=idiomas.data_hora(b.quando, segundos=True), titulo=b.titulo),
-                                   parent=self):
+        reserva = self.reserva_escolhida()
+        campos = {'save': self.app.save_atual.nome_curto(), 'quando': idiomas.data_hora(b.quando, segundos=True),
+                  'titulo': b.titulo}
+        if reserva is None:
+            confirmacao = t('confirmar_restaurar', **campos)
+        else:
+            campos['mapa'] = core.nome_do_mapa(reserva)
+            confirmacao = t('confirmar_restaurar_reserva', **campos)
+        if not messagebox.askyesno(TITULO, confirmacao, parent=self):
             return
         registro.log(f'Restaurar backup de missões: {b.pasta}')
         try:
-            novo = core.restaurar_backup(self.app.save_atual, b, self.app.raiz)
+            if reserva is None:
+                novo = core.restaurar_backup(self.app.save_atual, b, self.app.raiz)
+            else:
+                novo = core.restaurar_reserva(self.app.save_atual, b, self.app.raiz, reserva)
         except (OSError, core.ErroSave) as e:
-            self.app.mostrar_erro(e, 'Restaurar backup de missões', prefixo='nao_foi_possivel_restaurar', parent=self)
+            self.app.mostrar_erro(e, t('texto_cotw_app_4042'), prefixo='nao_foi_possivel_restaurar', parent=self)
             return
-        registro.log('Backup de missões restaurado.')
+        registro.log(t('texto_cotw_app_4044'))
         self.destroy()
         self.app.mexeu_nesta_abertura = True
         self.app.recarregar()
         self.app.avisar_resultado(novo)
         if self.app.janelas_visuais:
-            self.app.falar(self.app.zoeira.restaurou(), livre=True, perto=self.app.bt_restaurar)
+            if reserva is None:
+                fala = self.app.zoeira.restaurou()
+            else:
+                restantes = [m.nome for m in self.app.mapas.values() if m.resetado and m.chave != reserva]
+                texto = t('rest_reserva_ok', mapa=core.nome_do_mapa(reserva))
+                if restantes:
+                    texto += ' ' + t('rest_seguem_resetadas', mapas=', '.join(restantes))
+                fala = zoeira.Fala('', texto, 'dica')
+            self.app.falar(fala, livre=True, perto=self.app.bt_restaurar)
         else:
             messagebox.showinfo(TITULO, t('backup_restaurado'))
 
@@ -3686,47 +4788,89 @@ class JanelaRestaurarSave(Janela):
     def __init__(self, app, backups):
         super().__init__(app, t('rest_save_titulo'), redimensionar=True)
         self.backups = backups
-        self.geometry(f'{px(860)}x{px(470)}')
-        self.minsize(px(700), px(400))
+        largura = min(px(960), app.winfo_width() if app.winfo_width() > 1 else px(960), app.winfo_screenwidth() - px(36))
+        altura = min(px(660), app.winfo_height() if app.winfo_height() > 1 else px(660), app.winfo_screenheight() - px(75))
+        self.geometry(f'{largura}x{altura}')
+        self.minsize(min(px(700), largura), min(px(470), altura))
 
         corpo = ttk.Frame(self, padding=px(20))
         corpo.pack(fill='both', expand=True)
-        rotulo(corpo, t('rest_save_titulo').upper(), negrito=True, tamanho=13).pack(anchor='w')
-        rotulo(corpo, app.zoeira.texto('K03') + '\n' + t('rest_save_intro'), 'fraco', 10, wraplength=px(800),
-               justify='left').pack(
-            fill='x', pady=(px(6), px(12)))
-        rotulo(corpo, t('rest_passo1'), negrito=True).pack(fill='x')
+        # de baixo para cima: o rodapé e o "Backup selecionado" têm lugar garantido; a lista é que encolhe
+        bts = ttk.Frame(corpo)
+        bts.pack(side='bottom', fill='x', pady=(px(12), 0))
+        self.bt_backups = _botao_backups(bts, lambda: [
+            (t('abrir_backups_tipo'), lambda: app.abrir_pasta_no_explorador(
+                core.pasta_backups_save_completo(app.save_atual, app.raiz), 'pasta_tipo_backups', self), True),
+            (t('abrir_backup_selecionado'), self.abrir_pasta, self.backup_escolhido() is not None)])
+        self.bt_backups.pack(side='left')
+        self.bt_restaurar = icones.Botao(bts, text=t('rest_save_titulo'), style='Aviso.TButton',
+                                         command=self.restaurar)
+        self.bt_restaurar.pack(side='right')
+        icones.Botao(bts, text=t('bt_cancelar'), command=self.destroy).pack(side='right', padx=px(8))
+        quadro = ttk.Frame(corpo, padding=px(8))
+        quadro.pack(side='bottom', fill='x', pady=(px(8), 0))
+        rotulo(quadro, t('rest_backup_selecionado'), 'fraco', 9, negrito=True).pack(anchor='w')
+        self.selecao = rotulo(quadro, '', negrito=True, wraplength=largura - px(65), justify='left')
+        self.selecao.pack(anchor='w')
+        rotulo(quadro, t('rest_backup_preventivo'), 'fraco', 9,
+               wraplength=largura - px(65), justify='left').pack(anchor='w')
+        rotulo(corpo, t('limite_backups_save', n=core.LIMITE_SAVE, dias=core.DIAS_PROTECAO_SAVE), 'fraquinho', 9,
+               wraplength=largura - px(50), justify='left').pack(side='bottom', fill='x')
+
+        topo = ttk.Frame(corpo)
+        topo.pack(fill='x', pady=(0, px(8)))
+        rotulo(topo, t('rest_save_titulo'), negrito=True, tamanho=15).pack(side='left')
+        icones.Botao(topo, text=t('link_como_desfazer'),
+                     command=lambda: JanelaComoDesfazer(app)).pack(side='right')
+        fundo = temas.cor('aviso_suave')
+        aviso = tk.Frame(corpo, bg=fundo, highlightbackground=temas.cor('aviso_borda'), highlightthickness=1)
+        aviso.pack(fill='x', pady=(0, px(12)))
+        rotulo(aviso, t('rest_save_aviso_curto'), 'aviso', 11, negrito=True,
+               fundo=fundo).pack(anchor='w', padx=px(12), pady=(px(7), 0))
+        rotulo(aviso, t('rest_save_efeito'), fundo=fundo,
+               wraplength=largura - px(60), justify='left').pack(anchor='w', padx=px(12), pady=(0, px(7)))
+        rotulo(corpo, t('rest_backups_save'), negrito=True).pack(anchor='w')
         meio = ttk.Frame(corpo)
         meio.pack(fill='both', expand=True, pady=px(6))
-        self.lista = ttk.Treeview(meio, columns=('data', 'hora', 'oque', 'tamanho'), show='headings',
-                                  selectmode='browse')
-        for col, chave, larg, anc in [('data', 'col_data', 100, 'center'), ('hora', 'col_hora', 80, 'center'),
-                                      ('oque', 'col_motivo', 480, 'w'), ('tamanho', 'col_tamanho', 90, 'center')]:
+        self.lista = ttk.Treeview(meio, columns=('data', 'oque', 'plataforma', 'tamanho'), show='headings',
+                                  selectmode='browse', height=2)
+        for col, chave, larg, anc in [('data', 'col_data_hora', 170, 'center'), ('oque', 'col_motivo', 380, 'w'),
+                                      ('plataforma', 'col_plataforma', 120, 'center'),
+                                      ('tamanho', 'col_tamanho', 90, 'center')]:
             self.lista.heading(col, text=t(chave))
             self.lista.column(col, width=px(larg), anchor=anc, stretch=(col == 'oque'))
-        for i, b in enumerate(backups):
-            motivo = f'{b.titulo}     {t("backup_protegido_save", dias=core.DIAS_PROTECAO_SAVE)}' if b.protegido else b.titulo
-            self.lista.insert('', 'end', iid=str(i), values=(idiomas.data(b.quando), f'{b.quando:%H:%M:%S}',
-                                                              motivo, idiomas.tamanho(b.tamanho)))
+        self.lista.tag_configure('original', background=temas.cor('destaque_suave'),
+                                 foreground=temas.cor('destaque'), font=temas.fonte(10, 'bold'))
+        plataforma = nome_plataforma(app.save_atual.plataforma)
+        for i in sorted(range(len(backups)), key=lambda i: (not backups[i].protegido, backups[i].quando), reverse=True):
+            b = backups[i]
+            motivo = f'{t("etiqueta_original")} · {b.motivo_curto}' if b.protegido else b.motivo_curto
+            self.lista.insert('', 'end', iid=str(i), tags=('original',) if b.protegido else (),
+                              values=(idiomas.data_hora(b.quando), motivo, plataforma, idiomas.tamanho(b.tamanho)))
         barra = ttk.Scrollbar(meio, orient='vertical', command=self.lista.yview)
         self.lista.configure(yscrollcommand=barra.set)
+        barra.pack(side='right', fill='y')
         self.lista.pack(side='left', fill='both', expand=True)
-        barra.pack(side='left', fill='y')
-        rotulo(corpo, t('limite_backups_save', n=core.LIMITE_SAVE, dias=core.DIAS_PROTECAO_SAVE), 'fraquinho', 9,
-               wraplength=px(800), justify='left').pack(fill='x')
-
-        bts = ttk.Frame(corpo)
-        bts.pack(side='bottom', fill='x', pady=(px(12), 0), before=corpo.winfo_children()[0])
-        ttk.Button(bts, text=t('bt_restaurar_save_este'), style='Primario.TButton',
-                   command=self.restaurar).pack(side='left')
-        ttk.Button(bts, text=t('bt_abrir_pasta'), command=self.app.abrir_backups_save).pack(side='left', padx=px(8))
-        ttk.Button(bts, text=t('bt_fechar'), command=self.destroy).pack(side='right')
-        self.lista.selection_set('0')
+        self.lista.bind('<<TreeviewSelect>>', lambda e: self.atualizar_selecao())
+        if backups:
+            self.lista.selection_set(str(max(range(len(backups)), key=lambda i: backups[i].quando)))
+        self.atualizar_selecao()
         _centralizar(self, app)
+
+    def atualizar_selecao(self):
+        backup = self.backup_escolhido()
+        self.bt_restaurar.state(['!disabled'] if backup else ['disabled'])
+        texto = f'{idiomas.data_hora(backup.quando)} · {backup.motivo_curto}' if backup else t('rest_nenhum_marcado')
+        self.selecao.config(text=texto)
 
     def backup_escolhido(self):
         sel = self.lista.selection()
         return self.backups[int(sel[0])] if sel else None
+
+    def abrir_pasta(self):
+        backup = self.backup_escolhido()
+        if backup:
+            self.app.abrir_pasta_no_explorador(backup.pasta, 'pasta_tipo_backups', self)
 
     def restaurar(self):
         b = self.backup_escolhido()
@@ -3744,11 +4888,12 @@ class JanelaRestaurarSave(Janela):
             antes = core.restaurar_save_completo(self.app.save_atual, b, self.app.raiz)
         except (OSError, core.ErroSave) as e:
             self.config(cursor='')
-            self.app.mostrar_erro(e, 'Restaurar save completo', prefixo='nao_foi_possivel_restaurar', parent=self)
+            self.app.mostrar_erro(e, t('texto_cotw_app_4163'), prefixo='nao_foi_possivel_restaurar', parent=self)
             return
         self.destroy()
         self.app.mexeu_nesta_abertura = True
         self.app.recarregar()
+        self.app._agendados.append(self.app.after_idle(self.app.atualizar_saves))
         self.app.avisar_resultado(antes)
         if self.app.janelas_visuais:
             self.app.falar(self.app.zoeira.restaurou(completo=True), livre=True, perto=self.app.bt_restaurar_save)
@@ -3768,10 +4913,29 @@ def _linha_com_icone(pai, estado, texto, simbolo='!', largura=None, fundo=None):
     return linha
 
 
+def _lista_do_reset(pai, progresso, quando):
+    rotulo(pai, idiomas.data_hora(quando), 'fraco', 9).pack(anchor='w', pady=(px(9), 0))
+    caixa = ttk.Frame(pai)
+    caixa.pack(fill='x', pady=(px(4), px(4)))
+    lista = ttk.Treeview(caixa, columns=('mapa', 'historia', 'sec'), show='headings', selectmode='none',
+                         height=max(1, min(6, len(progresso))))
+    for coluna, titulo, largura in (('mapa', 'col_mapa', 245), ('historia', 'reset_historia', 105),
+                                     ('sec', 'reset_sec', 125)):
+        lista.heading(coluna, text=t(titulo))
+        lista.column(coluna, width=px(largura), anchor='w' if coluna == 'mapa' else 'center')
+    for nome, grupos in progresso:
+        valores = tuple(f'{c}/{total} → 0/{total}' if total else '—' for c, total in grupos) if grupos else ('—', '—')
+        lista.insert('', 'end', values=(nome, *valores))
+    lista.pack(side='left', fill='x', expand=True)
+    if len(progresso) > 6:
+        rolagem = ttk.Scrollbar(caixa, orient='vertical', command=lista.yview)
+        lista.configure(yscrollcommand=rolagem.set)
+        rolagem.pack(side='right', fill='y')
+
+
 class JanelaConfirmarReset(Janela):
     """Confirmação do reset: cada mapa com o progresso de hoje → "começa do zero"."""
 
-    MAXIMO_LINHAS = 8
 
     def __init__(self, app, mapas, ignorados=()):
         n = len(mapas)
@@ -3791,25 +4955,13 @@ class JanelaConfirmarReset(Janela):
         icone.pack(side='left', padx=(0, px(14)))
         textos = ttk.Frame(cab)
         textos.pack(side='left', fill='x')
-        self.titulo = (t('conf_titulo_um') if n == 1 else t('conf_titulo_varios', n=n)).upper()
+        self.titulo = (t('conf_titulo_todos') if n == sum(not m.resetado for m in app.mapas.values()) else
+                       t('conf_titulo_um') if n == 1 else t('conf_titulo_varios', n=n)).upper()
         rotulo(textos, self.titulo, negrito=True, tamanho=13).pack(anchor='w')
         rotulo(textos, t('conf_save', save=app.save_atual.nome_curto()), 'fraco', 9).pack(anchor='w')
 
-        lista = tk.Frame(corpo, bg=sup, highlightbackground=c['borda'], highlightthickness=1)
-        lista.pack(fill='x', pady=(px(16), px(4)))
-        lista.columnconfigure(0, weight=1)
-        for i, m in enumerate(mapas[:self.MAXIMO_LINHAS]):
-            py_ = (px(10) if i == 0 else px(3), px(10) if i == min(n, self.MAXIMO_LINHAS) - 1 else px(3))
-            rotulo(lista, m.nome, negrito=True, fundo=sup).grid(row=i, column=0, sticky='w', padx=(px(14), px(10)),
-                                                                pady=py_)
-            rotulo(lista, t('conf_hoje', c=m.concluidas, t=m.total), 'fraco', 9, fundo=sup).grid(
-                row=i, column=1, sticky='e', pady=py_)
-            rotulo(lista, '→', 'destaque', 11, negrito=True, fundo=sup).grid(row=i, column=2, padx=px(10), pady=py_)
-            rotulo(lista, t('conf_zero'), 'destaque', 9, negrito=True, fundo=sup).grid(
-                row=i, column=3, sticky='w', padx=(0, px(14)), pady=py_)
-        if n > self.MAXIMO_LINHAS:
-            rotulo(lista, t('conf_mais', n=n - self.MAXIMO_LINHAS), 'fraco', 9, fundo=sup).grid(
-                row=self.MAXIMO_LINHAS, column=0, columnspan=4, sticky='w', padx=px(14), pady=(0, px(10)))
+        progresso = [(m.nome, app.resumo_progresso(m.chave)) for m in mapas]
+        _lista_do_reset(corpo, progresso, datetime.datetime.now())
         if ignorados:
             rotulo(corpo, t('ignorados', nomes=', '.join(core.nome_do_mapa(k) for k in ignorados)), 'fraquinho',
                    9, wraplength=px(500), justify='left').pack(fill='x')
@@ -3829,10 +4981,10 @@ class JanelaConfirmarReset(Janela):
 
         bts = ttk.Frame(corpo)
         bts.pack(fill='x', pady=(px(18), 0))
-        self.bt_sim = ttk.Button(bts, text=t('conf_sim_um') if n == 1 else t('conf_sim_varios', n=n),
+        self.bt_sim = icones.Botao(bts, text=t('conf_sim_um') if n == 1 else t('conf_sim_varios', n=n),
                                  style='Primario.TButton', command=self.confirmar)
         self.bt_sim.pack(side='right')
-        ttk.Button(bts, text=t('bt_cancelar'), command=self.cancelar).pack(side='right', padx=(0, px(10)))
+        icones.Botao(bts, text=t('bt_cancelar'), command=self.cancelar).pack(side='right', padx=(0, px(10)))
         self.bind('<Escape>', lambda e: self.cancelar())
         _centralizar(self, app)
         self.bt_sim.focus_set()
@@ -3872,8 +5024,11 @@ def _link_do_canal(pai):
 class JanelaPronto(Janela):
     """Depois do reset: "Pronto!" e o que fazer agora."""
 
-    def __init__(self, app, chaves):
+    def __init__(self, app, chaves, backup=None, progresso=()):
         super().__init__(app, t('pronto_janela'))
+        self.backup = backup
+        self.save = app.save_atual
+        self.versao_reset = app.dados_save.dados if app.dados_save else None
         n = len(chaves)
         c = temas.CORES[temas.atual()]
         corpo = ttk.Frame(self, padding=(px(30), px(24), px(30), px(20)))
@@ -3889,9 +5044,10 @@ class JanelaPronto(Janela):
         self.titulo = self.titulo.upper()
         rotulo(corpo, self.titulo, negrito=True, tamanho=14, wraplength=px(500), justify='left').pack(
             anchor='w', pady=(px(14), px(4)))
-        nomes = juntar_nomes(core.nome_do_mapa(k) for k in chaves)
-        rotulo(corpo, f'{nomes}. ' + t('pronto_sub'), 'fraco', 10, wraplength=px(500), justify='left').pack(
-            anchor='w')
+        if progresso and backup:
+            _lista_do_reset(corpo, progresso, backup.quando)
+        todos = bool(app.mapas) and all(m.resetado for m in app.mapas.values())
+        rotulo(corpo, t('pronto_todos_sub' if todos else 'pronto_sub'), 'fraco', 10, wraplength=px(500), justify='left').pack(anchor='w')
 
         sup = c['sup']
         agora = tk.Frame(corpo, bg=sup, highlightbackground=c['borda'], highlightthickness=1)
@@ -3907,14 +5063,27 @@ class JanelaPronto(Janela):
 
         bts = ttk.Frame(corpo)
         bts.pack(fill='x', pady=(px(20), 0))
-        ttk.Button(bts, text=t('pronto_outros'), style='Primario.TButton', command=self.destroy).pack(side='right')
-        ttk.Button(bts, text=t('pronto_desfazer'), command=self.desfazer).pack(side='left')
+        icones.Botao(bts, text=t('pronto_concluir' if todos else 'aviso_continuar'),
+                   style='Primario.TButton', command=self.destroy).pack(side='right')
+        if not todos:
+            icones.Botao(bts, text=t('pronto_outros'), command=self.destroy).pack(side='right', padx=px(6))
+        icones.Botao(bts, text=t('pronto_desfazer'), command=self.desfazer).pack(side='left')
         _link_do_canal(bts)
         _centralizar(self, app)
 
     def desfazer(self):
+        if self.backup is None or self.app.save_atual != self.save or not self.app._pode_alterar(self):
+            return
+        try:
+            if core.Save.abrir(self.save.arquivo).dados != self.versao_reset:
+                raise core.ErroSave(t('rest_reserva_alterada'))
+            resultado = core.restaurar_backup(self.save, self.backup, self.app.raiz)
+        except (OSError, core.ErroSave) as erro:
+            self.app.mostrar_erro(erro, t('texto_cotw_app_4353'))
+            return
         self.destroy()
-        self.app.janela_restaurar()
+        self.app.recarregar()
+        self.app.avisar_resultado(resultado)
 
 
 class JanelaConfirmarVoltar(Janela):
@@ -3966,9 +5135,9 @@ class JanelaConfirmarVoltar(Janela):
             rotulo(corpo, self.extra, 'fraco', 9, wraplength=px(500), justify='left').pack(anchor='w', pady=(px(10), 0))
         bts = ttk.Frame(corpo)
         bts.pack(fill='x', pady=(px(18), 0))
-        self.bt_sim = ttk.Button(bts, text=t('confv_sim'), style='Voltar.TButton', command=self.confirmar)
+        self.bt_sim = icones.Botao(bts, text=t('confv_sim'), style='Voltar.TButton', command=self.confirmar)
         self.bt_sim.pack(side='right')
-        ttk.Button(bts, text=t('bt_cancelar'), command=self.cancelar).pack(side='right', padx=(0, px(10)))
+        icones.Botao(bts, text=t('bt_cancelar'), command=self.cancelar).pack(side='right', padx=(0, px(10)))
         self.bind('<Escape>', lambda e: self.cancelar())
         _centralizar(self, app)
         self.bt_sim.focus_set()
@@ -4011,8 +5180,8 @@ class JanelaProntoVoltar(Janela):
         _linhas_fixas_do_pronto(corpo, app)
         bts = ttk.Frame(corpo)
         bts.pack(fill='x', pady=(px(20), 0))
-        ttk.Button(bts, text=t('bt_fechar'), style='Primario.TButton', command=self.destroy).pack(side='right')
-        ttk.Button(bts, text=t('pronto_desfazer'), command=self.desfazer).pack(side='left')
+        icones.Botao(bts, text=t('bt_fechar'), style='Primario.TButton', command=self.destroy).pack(side='right')
+        icones.Botao(bts, text=t('pronto_desfazer'), command=self.desfazer).pack(side='left')
         _link_do_canal(bts)
         _centralizar(self, app)
 
@@ -4040,8 +5209,8 @@ class JanelaApelido(Janela):
         rotulo(corpo, t('apelido_exemplo'), 'fraquinho', 9).pack(anchor='w', pady=(px(4), 0))
         bts = ttk.Frame(corpo)
         bts.pack(fill='x', pady=(px(18), 0))
-        ttk.Button(bts, text=t('apelido_fazer'), style='Primario.TButton', command=self.ok).pack(side='right')
-        ttk.Button(bts, text=t('bt_cancelar'), command=self.cancelar).pack(side='right', padx=(0, px(10)))
+        icones.Botao(bts, text=t('apelido_fazer'), style='Primario.TButton', command=self.ok).pack(side='right')
+        icones.Botao(bts, text=t('bt_cancelar'), command=self.cancelar).pack(side='right', padx=(0, px(10)))
         self.bind('<Return>', lambda e: self.ok())
         self.bind('<Escape>', lambda e: self.cancelar())
         _centralizar(self, parent or app)
@@ -4083,8 +5252,8 @@ class ChaveTema(tk.Canvas):
         m = px(3)
         x = m + (w - h) * f
         self.create_oval(x, m, x + h - 2 * m, h - 1 - m, fill='#ffffff', outline='')
-        self.create_text(x + (h - 2 * m) / 2, h / 2, text='🌙' if f > 0.5 else '☀', font=temas.fonte(8),
-                         fill='#5c5a52')
+        self.create_image(x + (h - 2 * m) / 2, h / 2, image=icones.imagem(
+            self, 'lua' if f > 0.5 else 'sol', px(12), '#5c5a52'))
 
     def alternar(self):
         if self._andando:
@@ -4110,155 +5279,251 @@ class ChaveTema(tk.Canvas):
 
 
 class JanelaAviso(Janela):
-    """"Antes de começar": aparece toda vez que o programa abre."""
+    """Boas-vindas, toda vez que o programa abre. Na primeira vez (e a cada versão), três caixas para ler."""
 
-    def __init__(self, app, depois=None, primeira_vez=None, fez_backup=False):
-        super().__init__(app, idiomas.sem_icone(t('aviso_titulo')))
+    def __init__(self, app, depois=None, primeira_vez=None, lidas=()):
+        self.primeira_vez = (not idiomas.ler_config().get('aviso_visto') if primeira_vez is None else primeira_vez)
+        self.saudacao = None if self.primeira_vez else app.saudacao()
+        titulo = t('aviso_titulo') if self.primeira_vez else self.saudacao.titulo
+        super().__init__(app, titulo)
+        self.escuro = Escurecer(app)          # o resto do programa escurece, como no tutorial
+        self.escuro.mostrar(None)
         self.depois = depois
         self.protocol('WM_DELETE_WINDOW', self.fechar)
-        c = temas.CORES[temas.atual()]
-        larg_texto = px(470)
-
-        corpo = ttk.Frame(self, padding=(px(28), px(24), px(28), px(20)))
+        self.larg = px(620) if self.primeira_vez else px(540)
+        self.textos = []
+        self.lidas = set(lidas)
+        self.chave_tema = None
+        corpo = ttk.Frame(self, padding=(px(28), px(20), px(28), px(18)))
         corpo.pack(fill='both', expand=True)
+        if self.primeira_vez:
+            rotulo(corpo, titulo, negrito=True, tamanho=16, wraplength=self.larg, justify='left').pack(anchor='w')
+        self.rodape = ttk.Frame(corpo)
+        self.rodape.pack(side='bottom', fill='x', pady=(px(10), 0))
+        if self.primeira_vez:
+            self._primeira(corpo)
+        else:
+            self._volta(corpo)
+        _centralizar(self, app)
+
+    # ---- primeira vez
+    def _primeira(self, corpo):
+        self._apoio_discreto()
+        self.bt_continuar = icones.Botao(self.rodape, text=t('aviso_comecar'), style='Primario.TButton',
+                                         command=self.fechar)
+        self.bt_continuar.pack(side='right')
+        pai, area = corpo, None
+        # em telas baixas (ou letra grande), as caixas rolam e o botão continua à vista
+        alto = int(px(690) * max(1, temas.TEXTO))
+        limite = max(px(260), self.app.winfo_height() - px(170))
+        if self.app.winfo_height() > 1 and alto > limite:
+            area = comp.AreaRolavel(corpo, largura=self.larg + px(20), altura=limite)
+            area.pack(fill='both', expand=True, pady=(px(10), 0))
+            pai = area.dentro
+        self.caixas, self.area_aviso = {}, area
+        # começa pela cópia de emergência
+        self._caixa(pai, 0, t('aviso_primeira_titulo'), '', self._emergencia)
+        self._caixa(pai, 1, t('aviso_q1_titulo'), t('aviso_q1_texto'))
+        self._caixa(pai, 2, t('tema_escolha_titulo'), t('tema_escolha_texto'), self._tema)
+        self._caixa(pai, 3, t('aviso_q3_titulo'), '', self._pontos)
+        self._olhar_emergencia()
+        self._atualizar()
+        self.after(260, self._ligar_foco)
+
+    def _caixa(self, pai, n, titulo, texto, extra=None):
+        c = temas.CORES[temas.atual()]
+        caixa = tk.Frame(pai, bg=c['sup'], highlightbackground=c['borda'], highlightthickness=1)
+        caixa.pack(fill='x', pady=(px(10), 0))
+        cab = tk.Frame(caixa, bg=c['sup'])
+        cab.pack(fill='x', padx=px(14), pady=(px(9), px(2)))
+        marca = comp.Circulo(cab, str(n + 1), tam=px(24))
+        marca.configure(bg=c['sup'])
+        marca.pack(side='left', padx=(0, px(10)))
+        rotulo(cab, titulo, negrito=True, tamanho=11, fundo=c['sup']).pack(side='left')
+        bt = icones.Botao(cab, text=t('bt_entendi'), command=lambda: self.entendi(n))
+        bt.pack(side='right')
+        if texto:
+            rotulo(caixa, texto, fundo=c['sup'], wraplength=self.larg - px(34), justify='left').pack(
+                anchor='w', padx=px(14), pady=(0, px(9)))
+            self.textos.append(texto)
+        if extra:
+            extra(caixa, c['sup'])
+        self.caixas[n] = (caixa, marca, bt)
+
+    def _tema(self, caixa, fundo):
+        linha = tk.Frame(caixa, bg=fundo)
+        linha.pack(anchor='w', padx=px(14), pady=(0, px(10)))
+        rotulo(linha, '☀ ' + t('tema_claro'), fundo=fundo).pack(side='left')
+        self.chave_tema = ChaveTema(linha, ligada=temas.atual() == 'escuro', fundo=fundo, ao_mudar=self._trocar_tema)
+        self.chave_tema.pack(side='left', padx=px(10))
+        rotulo(linha, '☾ ' + t('tema_escuro'), fundo=fundo).pack(side='left')
+
+    def _emergencia(self, caixa, fundo):
+        self.texto_emergencia = rotulo(caixa, t('aviso_emerg_fazendo'), fundo=fundo, wraplength=self.larg - px(34),
+                                       justify='left')
+        self.texto_emergencia.pack(anchor='w', padx=px(14), pady=(0, px(9)))
+
+    def _ligar_foco(self):
+        """Escurece esta janela também, menos o bloco da vez (no fim, o botão "Bora!")."""
+        try:
+            if not self.winfo_exists():
+                return
+            if not self.winfo_viewable():
+                self.after(120, self._ligar_foco)
+                return
+        except tk.TclError:
+            return
+        self.foco = Escurecer(self)
+        self._focar()
+
+    def _focar(self):
+        if getattr(self, 'foco', None) is None:
+            return
+        proxima = next((n for n in self.caixas if n not in self.lidas), None)
+        if proxima is None:
+            self.foco.mostrar(self.bt_continuar)
+            return
+        caixa = self.caixas[proxima][0]
+        if self.area_aviso is not None:
+            self.area_aviso.mostrar(caixa)
+            self.update_idletasks()
+        self.foco.mostrar(caixa)
+
+    def _pontos(self, caixa, fundo):
+        for estado, chave in (('feito', 'aviso_ponto_1'), ('feito', 'aviso_ponto_2'), ('aviso', 'aviso_ponto_3')):
+            linha = tk.Frame(caixa, bg=fundo)
+            linha.pack(fill='x', padx=px(14), pady=(0, px(6)))
+            circ = comp.Circulo(linha, '!', tam=px(20))
+            circ.configure(bg=fundo)
+            circ.definir(estado)
+            circ.pack(side='left', anchor='n', padx=(0, px(10)))
+            rotulo(linha, t(chave), fundo=fundo, wraplength=self.larg - px(74), justify='left').pack(side='left')
+            self.textos.append(t(chave))
+
+    def entendi(self, n):
+        self.lidas.add(n)
+        self._atualizar()
+
+    def _atualizar(self):
+        c = temas.CORES[temas.atual()]
+        proxima = next((n for n in self.caixas if n not in self.lidas), None)
+        for n, (caixa, marca, bt) in self.caixas.items():
+            lida = n in self.lidas
+            marca.definir('feito' if lida else 'atual' if n == proxima else 'espera')
+            marca.configure(bg=c['sup'])
+            caixa.configure(highlightbackground=c['destaque'] if lida or n == proxima else c['borda'])
+            bt.configure(text='✓ ' + t('bt_entendi') if lida else t('bt_entendi'),
+                         style='Primario.TButton' if n == proxima else 'TButton')
+            bt.state(['!disabled'] if n == proxima else ['disabled'])
+        self.bt_continuar.state(['!disabled'] if proxima is None else ['disabled'])
+        self._focar()
+
+    def _olhar_emergencia(self):
+        """Mostra o resultado da cópia de emergência quando ela terminar."""
+        try:
+            if not self.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        app = self.app
+        tarefa = app._emergencia
+        if tarefa is not None and tarefa.is_alive():
+            app.after(300, self._olhar_emergencia)
+            return
+        pronta = app.emergencia_pronta()
+        self.texto_emergencia.config(text=t('aviso_emerg_ok' if pronta else 'aviso_emerg_falta') + ' '
+                                     + t('aviso_emerg_liga'))
+        self._focar()
+        self.textos.append(self.texto_emergencia.cget('text'))
+
+    def _apoio_discreto(self):
+        comp.Link(self.rodape, t('pilula_apoiar'), lambda: JanelaApoio(self.app, parent=self), tamanho=9,
+                  cor=temas.cor('quente')).pack(side='left')
+        if LINK_GITHUB:
+            self.link_github = comp.Link(self.rodape, t('aviso_github'), lambda: abrir_link(LINK_GITHUB), tamanho=9)
+            self.link_github.pack(side='left', padx=(px(16), 0))
+
+    # ---- de volta
+    def _volta(self, corpo):
+        app, texto = self.app, self.saudacao.frase
+        self.textos.append(texto)
+        # o ícone e a saudação
+        c = temas.CORES[temas.atual()]
         cab = ttk.Frame(corpo)
         cab.pack(fill='x')
-        icone = comp.Circulo(cab, '!', tam=px(40))
-        icone.definir('aviso')
-        icone.itemconfigure(icone._txt, font=temas.fonte(15, 'bold'))
-        icone.pack(side='left', padx=(0, px(14)))
-        rotulo(cab, idiomas.sem_icone(t('aviso_titulo')).upper(), negrito=True, tamanho=14).pack(side='left')
+        self.logo = app._imagem_do_icone(px(56))
+        if self.logo is not None:
+            icones.Rotulo(cab, image=self.logo, bg=c['fundo'], bd=0).pack(side='left', anchor='n', padx=(0, px(16)))
+        falas = ttk.Frame(cab)
+        falas.pack(side='left', fill='x', expand=True)
+        rotulo(falas, self.saudacao.titulo, negrito=True, tamanho=16, wraplength=self.larg - px(76), justify='left').pack(
+            anchor='w')
+        self.fala_volta = rotulo(falas, texto, 'fraco', 10, wraplength=self.larg - px(76), justify='left')
+        self.fala_volta.pack(anchor='w', pady=(px(3), 0))
+        if self.saudacao.canal:      # recado do canal: a frase abre o YouTube
+            self.fala_volta.config(cursor='hand2')
+            self.fala_volta.bind('<Button-1>', lambda e: abrir_link(LINK_YOUTUBE))
+        # save sem backup em dia: uma linha só
+        self.pendentes_backup = [x for x in app.saves if core.estado_backup_save(x, app.raiz)[0] != 'current']
+        self.aviso_backup = None
+        if self.pendentes_backup:
+            self.aviso_backup = tk.Frame(corpo, bg=c['aviso_suave'], highlightbackground=c['aviso_borda'], highlightthickness=1)
+            self.aviso_backup.pack(fill='x', pady=(px(18), 0))
+            icones.Icone(self.aviso_backup, 'alerta', px(20), 'aviso', c['aviso_suave']).pack(side='left', padx=px(12),
+                                                                                             pady=px(9))
+            self.bt_backups = icones.Botao(self.aviso_backup, text=t('volta_bt_backup'), command=self.renovar_backups)
+            self.bt_backups.pack(side='right', padx=px(10), pady=px(8))
+            self.texto_backup = rotulo(self.aviso_backup, '', 'texto', 10, fundo=c['aviso_suave'],
+                                       wraplength=self.larg - px(230), justify='left')
+            self.texto_backup.pack(side='left', pady=px(9))
+            self._dizer_pendentes()
+        icones.Botao(corpo, text=t('aviso_continuar'), style='Grande.TButton', command=self.fechar).pack(
+            fill='x', pady=(px(18), 0))
+        self._apoio_discreto()
 
-        self.textos = []
-        self.primeira_vez = (not idiomas.ler_config().get('backup_todos_oferecido') and bool(app.saves)
-                             if primeira_vez is None else primeira_vez)
-        self.fez_backup = fez_backup
-        zo = app.zoeira
-        if self.primeira_vez:
-            texto_intro = zo.texto('B01') + chr(10) * 2 + zo.texto('B02')
+    def _dizer_pendentes(self, falhou=False):
+        nomes = []
+        for s in self.pendentes_backup:
+            iguais = sum(x.plataforma == s.plataforma for x in self.app.saves)
+            nome = nome_plataforma(s.plataforma)
+            nomes.append(nome if iguais == 1 else f'{nome} {id_curto(s.id)}')
+        texto = t('volta_sem_backup_1' if len(nomes) == 1 else 'volta_sem_backup_n', saves=', '.join(nomes))
+        self.texto_backup.config(text=t('volta_backup_falhou') if falhou else texto)
+
+    def renovar_backups(self):
+        falhas = []
+        self.app.esperar_emergencia()
+        for save in self.pendentes_backup:
+            try:
+                core.fazer_backup_save_completo(save, self.app.raiz, renovar_protegido=True)
+            except (OSError, core.ErroSave) as erro:
+                registro.log_erro(t('texto_cotw_app_4692'), erro)
+                falhas.append(save)
+        self.pendentes_backup = falhas
+        if falhas:
+            self._dizer_pendentes(falhou=True)
         else:
-            texto_intro = zo.texto_do_baralho('aviso_volta', ('B06', 'B07'))
-        intro = rotulo(corpo, texto_intro, tamanho=11, wraplength=larg_texto + px(54), justify='left',
-                       anchor='w')
-        intro.pack(fill='x', pady=(px(14), px(12)))
-        self.textos.append(intro.cget('text'))
-        # 1ª vez: escolher o tema (começa no claro) e saber onde fica a acessibilidade
-        self.chave_tema = None
-        if self.primeira_vez:
-            fundo = c['sup']
-            caixa = tk.Frame(corpo, bg=fundo, highlightbackground=c['borda'], highlightthickness=1)
-            caixa.pack(fill='x', pady=(0, px(12)))
-            topo = tk.Frame(caixa, bg=fundo)
-            topo.pack(fill='x', padx=px(14), pady=(px(10), px(2)))
-            rotulo(topo, t('tema_escolha_titulo').upper(), 'destaque', 9, negrito=True, fundo=fundo).pack(side='left')
-            chave = tk.Frame(topo, bg=fundo)
-            chave.pack(side='right')
-            rotulo(chave, '☀ ' + t('tema_claro'), tamanho=10, fundo=fundo).pack(side='left')
-            self.chave_tema = ChaveTema(chave, ligada=temas.atual() == 'escuro', fundo=fundo,
-                                        ao_mudar=self._trocar_tema)
-            self.chave_tema.pack(side='left', padx=px(10))
-            rotulo(chave, '🌙 ' + t('tema_escuro'), tamanho=10, fundo=fundo).pack(side='left')
-            rotulo(caixa, t('tema_escolha_texto'), tamanho=10, fundo=fundo, wraplength=larg_texto + px(30),
-                   justify='left').pack(anchor='w', padx=px(14), pady=(0, px(10)))
-        bt_backup = idiomas.sem_icone(t('bt_backup_save'))
-        for estado, chave in (('feito', 'aviso_ponto_1'), ('feito', 'aviso_ponto_2'), ('aviso', 'aviso_ponto_3')):
-            linha = ttk.Frame(corpo)
-            linha.pack(fill='x', pady=px(5))
-            circ = comp.Circulo(linha, '!', tam=px(22))
-            circ.definir(estado)
-            circ.itemconfigure(circ._txt, font=temas.fonte(9, 'bold'))
-            circ.pack(side='left', anchor='n', padx=(0, px(12)))
-            texto = t(chave, bt_backup=bt_backup) if chave == 'aviso_ponto_3' else t(chave)
-            rotulo(linha, texto, wraplength=larg_texto, justify='left', anchor='w').pack(side='left', fill='x')
-            self.textos.append(texto)
-
-        # faixa quente: "é gratuito... Apoiar"
-        quente = tk.Frame(corpo, bg=c['quente_suave'], highlightbackground=c['quente_borda'], highlightthickness=1)
-        quente.pack(fill='x', pady=(px(16), 0))
-        rotulo(quente, '☕', 'quente', 13, fundo=c['quente_suave']).pack(side='left', padx=(px(14), px(8)),
-                                                                        pady=px(10))
-        texto_apoio = zo.texto('B03')
-        rotulo(quente, texto_apoio, fundo=c['quente_suave'], wraplength=px(330), justify='left',
-               anchor='w').pack(side='left', fill='x', expand=True, pady=px(10))
-        self.bt_apoiar = ttk.Button(quente, text=t('bt_apoiar_curto'), style='Quente.TButton',
-                                    command=lambda: JanelaApoio(self.app, parent=self))
-        self.bt_apoiar.pack(side='right', padx=px(12))
-        self.textos.append(texto_apoio)
-
-        # Primeira vez: ofereço um backup completo de TODOS os saves encontrados (depois, só por save)
-        self.caixa_todos = None
-        if self.primeira_vez:
-            fundo = c['destaque_suave']
-            self.caixa_todos = tk.Frame(corpo, bg=fundo, highlightbackground=c['destaque'], highlightthickness=1)
-            self.caixa_todos.pack(fill='x', pady=(px(14), 0))
-            rotulo(self.caixa_todos, t('todos_titulo').upper(), 'destaque', 9, negrito=True, fundo=fundo).pack(
-                anchor='w', padx=px(14), pady=(px(10), px(2)))
-            self.todos_texto = rotulo(self.caixa_todos, t('todos_texto', n=len(app.saves)), fundo=fundo,
-                                      wraplength=larg_texto + px(30), justify='left')
-            self.todos_texto.pack(anchor='w', padx=px(14))
-            linha_bt = tk.Frame(self.caixa_todos, bg=fundo)
-            linha_bt.pack(fill='x', padx=px(14), pady=(px(8), px(10)))
-            self.bt_todos = ttk.Button(linha_bt, text=t('bt_backup_todos', n=len(app.saves)),
-                                       style='Primario.TButton', command=self.fazer_backup_todos)
-            self.bt_todos.pack(side='left')
-            self.todos_resultado = rotulo(linha_bt, '', 'destaque', 9, negrito=True, fundo=fundo)
-            self.todos_resultado.pack(side='left', padx=(px(12), 0))
-
-        if LINK_GITHUB:
-            self.link_github = comp.Link(corpo, t('aviso_github'), lambda: abrir_link(LINK_GITHUB), tamanho=9)
-            self.link_github.pack(anchor='w', pady=(px(14), 0))
-
-        if not self.primeira_vez:
-            rotulo(corpo, zo.texto('B08'), tamanho=10, wraplength=larg_texto + px(54), justify='left').pack(
-                anchor='w', pady=(px(14), 0))
-        bts = ttk.Frame(corpo)
-        bts.pack(fill='x', pady=(px(18), 0))
-        ttk.Button(bts, text=t('aviso_entendi'), style='Primario.TButton', command=self.fechar).pack(side='right')
-        if not self.primeira_vez:
-            ttk.Button(bts, text=t('bt_backup_agora'), command=self.fazer_backup).pack(side='right',
-                                                                                     padx=(0, px(10)))
-        if self.fez_backup and self.caixa_todos is not None:     # reaberta depois de trocar o tema
-            self.bt_todos.state(['disabled'])
-            self.todos_texto.config(text=zo.texto('B04'))
-            self.todos_resultado.config(text='✔')
-        _centralizar(self, app)
+            self.bt_backups.pack_forget()
+            self.texto_backup.config(text=t('volta_backup_ok'))
+        self.app.recarregar()
 
     def _trocar_tema(self, escuro):
         """A chave mudou: troca o tema da janela principal e reabre esta janela já no tema novo."""
-        app, depois, primeira, fez = self.app, self.depois, self.primeira_vez, self.fez_backup
+        app, depois, lidas = self.app, self.depois, self.lidas
         self.depois = None
         self.destroy()
         temas.definir('escuro' if escuro else 'claro')
         app.reconstruir()
-        JanelaAviso(app, depois=depois, primeira_vez=primeira, fez_backup=fez)
+        JanelaAviso(app, depois=depois, primeira_vez=True, lidas=lidas)
 
-    def fazer_backup_todos(self):
-        self.bt_todos.state(['disabled'])
-        self.todos_resultado.config(text=t('todos_fazendo'), fg=temas.cor('fraco'))
-        self.update_idletasks()
-        feitos, tamanho, falhas = self.app.fazer_backup_de_todos(parent=self)
-        if feitos is None:          # cancelado (ex.: o jogo está aberto)
-            self.bt_todos.state(['!disabled'])
-            self.todos_resultado.config(text='')
-            return
-        idiomas.salvar_config(backup_todos_oferecido=True)
-        if falhas:
-            self.todos_resultado.config(text=t('todos_falhas', n=feitos, f=falhas), fg=temas.cor('aviso'))
-            self.bt_todos.state(['!disabled'])
-        else:
-            self.todos_resultado.config(text='✔ ' + t('todos_ok', n=feitos, tamanho=idiomas.tamanho(tamanho)),
-                                        fg=temas.cor('destaque'))
-            self.fez_backup = True
-            self.todos_texto.config(text=self.app.zoeira.texto('B04'))
-
-    def fazer_backup(self):
-        self.app.pedir_backup_save(parent=self)
+    def destroy(self):
+        if getattr(self, 'foco', None) is not None:
+            self.foco.fechar()
+        super().destroy()
+        self.escuro.fechar()
 
     def fechar(self):
-        if getattr(self, 'primeira_vez', False):
-            idiomas.salvar_config(backup_todos_oferecido=True)   # a oferta aparece só na primeira vez
-            if not self.fez_backup:
-                self.app.falar(self.app.zoeira.fala('B05'), livre=True)
+        idiomas.salvar_config(aviso_visto=VERSAO)
         self.destroy()
         if self.depois:
             try:
@@ -4267,14 +5532,167 @@ class JanelaAviso(Janela):
                 pass  # a janela principal já foi fechada
 
 
+class Escurecer:
+    """Tutorial guiado: escurece a janela principal e deixa iluminado só o lugar explicado."""
+
+    CHAVE = '#010203'
+
+    def __init__(self, app):
+        self.app, self.alvo, self.janela = app, None, None
+        if not app.winfo_viewable():
+            return
+        self.janela = tk.Toplevel(app)
+        self.janela.withdraw()
+        self.janela.overrideredirect(True)
+        self.janela.transient(app)
+        self.janela.configure(bg='black')
+        self.cv = tk.Canvas(self.janela, bg='black', highlightthickness=0, bd=0)
+        self.cv.pack(fill='both', expand=True)
+        try:
+            self.janela.attributes('-alpha', 0.62)
+            self.janela.attributes('-transparentcolor', self.CHAVE)
+        except tk.TclError:
+            pass
+        app.bind('<Configure>', self._mexeu, add='+')
+
+    def _mexeu(self, evento):
+        if evento.widget is self.app and self.janela is not None:
+            self.app.after_idle(self.desenhar)
+
+    def _prender(self):
+        """O Tk ignora o transient em janela sem borda: aqui o Windows aprende que a parte escura
+        pertence à janela principal, e ela nunca fica atrás dela."""
+        try:
+            mudar = ctypes.windll.user32.SetWindowLongPtrW
+            mudar.argtypes = (ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p)
+            mudar.restype = ctypes.c_void_p
+            mudar(int(self.janela.wm_frame(), 16), -8, int(self.app.wm_frame(), 16))
+        except (AttributeError, OSError, ValueError, tk.TclError):
+            pass
+
+    def caixa_do_alvo(self):
+        """(x0, y0, x1, y1) na tela, com uma folga, ou None."""
+        w = self.alvo
+        try:
+            if w is None or not w.winfo_exists() or not w.winfo_viewable():
+                return None
+            f = px(6)
+            return (w.winfo_rootx() - f, w.winfo_rooty() - f, w.winfo_rootx() + w.winfo_width() + f,
+                    w.winfo_rooty() + w.winfo_height() + f)
+        except tk.TclError:
+            return None
+
+    def mostrar(self, alvo):
+        self.alvo = alvo
+        self.desenhar()
+
+    def desenhar(self):
+        if self.janela is None:
+            return
+        try:
+            if not self.janela.winfo_exists():
+                return
+            a = self.app
+            a.update_idletasks()
+            x, y, w, h = a.winfo_rootx(), a.winfo_rooty(), a.winfo_width(), a.winfo_height()
+            self.janela.geometry(f'{w}x{h}+{x}+{y}')
+            self.cv.delete('all')
+            lugar = self.caixa_do_alvo()
+            if lugar:
+                x0, y0, x1, y1 = lugar
+                self.cv.create_rectangle(x0 - x, y0 - y, x1 - x, y1 - y, fill=self.CHAVE,
+                                         outline=temas.cor('destaque'), width=px(4))
+            if not self.janela.winfo_viewable():
+                self.janela.deiconify()
+                self.janela.update_idletasks()
+                self._prender()
+                self.janela.lift()
+        except tk.TclError:
+            pass
+
+    def por_perto(self, janela):
+        """Põe a janela do tutorial ao lado do lugar iluminado, sem cobri-lo e sem sair do programa."""
+        a = self.app
+        a.update_idletasks()
+        janela.update_idletasks()
+        larg, alt = max(janela.winfo_reqwidth(), 1), max(janela.winfo_reqheight(), 1)
+        lado, topo = _bordas(janela)
+        larg, alt = larg + 2 * lado, alt + topo + lado
+        ax, ay, aw, ah = a.winfo_rootx(), a.winfo_rooty(), a.winfo_width(), a.winfo_height()
+        x, y = ax + (aw - larg) // 2, ay + (ah - alt) // 2
+        lugar = self.caixa_do_alvo()
+        if lugar:
+            x0, y0, x1, y1 = lugar
+            m = px(14)
+            dentro_x = lambda v: max(ax + m, min(v, ax + aw - larg - m))
+            dentro_y = lambda v: max(ay + m, min(v, ay + ah - alt - m))
+            if y1 + m + alt <= ay + ah:
+                x, y = dentro_x(x0), y1 + m
+            elif x1 + m + larg <= ax + aw:
+                x, y = x1 + m, dentro_y(y0)
+            elif x0 - m - larg >= ax:
+                x, y = x0 - m - larg, dentro_y(y0)
+            elif y0 - m - alt >= ay:
+                x, y = dentro_x(x0), y0 - m - alt
+            else:                      # sem espaço: o canto de baixo mais longe do lugar
+                x = ax + m if (x0 + x1) / 2 > ax + aw / 2 else ax + aw - larg - m
+                y = ay + ah - alt - m
+        janela._posicionada = True
+        janela.wm_geometry(f'+{int(x)}+{int(y)}')
+        # Move já: levantar a janela antes disso fazia o Windows devolver o lugar antigo.
+        janela.update_idletasks()
+        janela.lift()
+
+    def fechar(self):
+        if self.janela is not None:
+            try:
+                self.janela.destroy()
+            except tk.TclError:
+                pass
+            self.janela = None
+
+
+class JanelaPular(Janela):
+    """Confirma antes de pular o tutorial."""
+
+    def __init__(self, dono):
+        super().__init__(dono.app, t('pular_titulo'), parent=dono)
+        self.pulou = False
+        corpo = ttk.Frame(self, padding=px(24))
+        corpo.pack(fill='both', expand=True)
+        rotulo(corpo, t('pular_titulo'), negrito=True, tamanho=13).pack(anchor='w')
+        rotulo(corpo, t('pular_texto', ajuda=t('link_como_usar')), wraplength=px(400), justify='left').pack(
+            anchor='w', pady=(px(8), px(16)))
+        bts = ttk.Frame(corpo)
+        bts.pack(fill='x')
+        icones.Botao(bts, text=t('pular_continuar'), style='Primario.TButton', command=self.destroy).pack(side='right')
+        icones.Botao(bts, text=t('pular_mesmo'), command=self.pular).pack(side='right', padx=px(10))
+        self.bind('<Escape>', lambda e: self.destroy())
+        _centralizar(self, dono)
+
+    def pular(self):
+        self.pulou = True
+        self.destroy()
+
+
+def _linha_do_tempo_ou_painel(app):
+    tl = getattr(app, 'tl', None)
+    try:
+        if tl is not None and tl.winfo_exists() and tl.winfo_viewable():
+            return tl
+    except tk.TclError:
+        pass
+    return app.painel
+
+
 class JanelaIntro(Janela):
-    """Tutorial em 7 telas, que acompanham a janela de cima para baixo. Abre sozinho só na
+    """Tutorial em 8 telas, que acompanham a janela de cima para baixo. Abre sozinho só na
     primeira vez; sempre abre pelo "Como usar" do topo. O texto é o próprio programa falando."""
 
-    TOTAL = 7
+    TOTAL = 8
     PREFIXO = 'intro'             # chaves dos textos: intro_passo_N, intro_titulo_N, intro_texto_N
     TITULO_JANELA = 'intro_titulo'
-    CONFIG_VISTO = 'visto_intro_1_0'   # já foi visto (a versão refeita na 1.0)
+    CONFIG_VISTO = 'visto_intro_1_1'   # já foi visto (o guiado da 1.1)
 
     @classmethod
     def mostrar_sozinho(cls):
@@ -4284,24 +5702,29 @@ class JanelaIntro(Janela):
     def __init__(self, app):
         super().__init__(app, t(self.TITULO_JANELA))
         self.pagina = 1
-        self.protocol('WM_DELETE_WINDOW', self.fechar)
+        self.escuro = Escurecer(app)
+        self.protocol('WM_DELETE_WINDOW', self.pular)
+        self.bind('<Escape>', lambda e: self.pular())
         self.larg_il, self.alt_il = px(520), px(190)
 
         corpo = ttk.Frame(self, padding=(px(28), px(22), px(28), px(18)))
         corpo.pack(fill='both', expand=True)
         cima = ttk.Frame(corpo)
         cima.pack(fill='x')
-        self.bt_pular = comp.Link(cima, t('intro_pular'), self.fechar, tamanho=9)
+        self.bt_pular = comp.Link(cima, t('intro_pular'), self.pular, tamanho=9)
         self.bt_pular.pack(side='right')
         self.passo = rotulo(cima, '', 'destaque', 9, negrito=True)
         self.passo.pack(side='left')
 
         self.desenho = tk.Canvas(corpo, width=self.larg_il, height=self.alt_il, bg=temas.cor('sup'),
                                  highlightthickness=1, highlightbackground=temas.cor('borda'), bd=0)
-        self.desenho.pack(pady=(px(10), px(16)))
-        self.titulo = rotulo(corpo, '', negrito=True, tamanho=14, anchor='w')
+        self.espaco = tk.Frame(corpo, width=self.larg_il, height=px(14), bg=temas.cor('fundo'))
+        self.espaco.pack()
+        self.desenho.pack(pady=(0, px(16)))
+        self.titulo = rotulo(corpo, '', negrito=True, tamanho=14, anchor='w', wraplength=self.larg_il, justify='left')
         self.titulo.pack(fill='x')
-        self.texto = rotulo(corpo, '', 'fraco', 10, wraplength=self.larg_il, justify='left', anchor='nw',
+        self.sub = rotulo(corpo, '', 'destaque', 11, negrito=True, wraplength=self.larg_il, justify='left', anchor='w')
+        self.texto = rotulo(corpo, '', 'texto', 10, wraplength=self.larg_il, justify='left', anchor='nw',
                             height=6)
         self.texto.pack(fill='x', pady=(px(8), px(10)))
 
@@ -4312,12 +5735,11 @@ class JanelaIntro(Janela):
         self.pontos.pack(side='left')
         self.contador = rotulo(rodape, '', 'fraquinho', 9)
         self.contador.pack(side='left', padx=(px(8), 0))
-        self.bt_proximo = ttk.Button(rodape, style='Primario.TButton', command=self.proximo)
+        self.bt_proximo = icones.Botao(rodape, style='Primario.TButton', command=self.proximo)
         self.bt_proximo.pack(side='right')
-        self.bt_voltar = ttk.Button(rodape, text=t('intro_voltar'), command=self.voltar)
+        self.bt_voltar = icones.Botao(rodape, text=t('intro_voltar'), command=self.voltar)
         self.bt_voltar.pack(side='right', padx=px(8))
         self.mostrar()
-        _centralizar(self, app)
         # Desenha as outras páginas escondido, uma de cada vez, enquanto a pessoa lê a primeira: a
         # 1ª vez de cada desenho levava até 0,1 s e a troca de página parecia travar.
         self._rascunho = tk.Canvas(self, width=self.larg_il, height=self.alt_il)
@@ -4350,7 +5772,13 @@ class JanelaIntro(Janela):
         n = self.pagina
         p = self.PREFIXO
         self.passo.config(text=t(f'{p}_passo_{n}'))
-        self.titulo.config(text=t(f'{p}_titulo_{n}').upper())
+        self.titulo.config(text=t(f'{p}_titulo_{n}'))
+        sub = idiomas.TEXTOS[idiomas.atual()].get(f'{p}_sub_{n}')
+        if sub:
+            self.sub.config(text=sub)
+            self.sub.pack(fill='x', pady=(px(2), 0), after=self.titulo)
+        else:
+            self.sub.pack_forget()
         texto = idiomas.TEXTOS[idiomas.atual()][f'{p}_texto_{n}']
         self.texto.config(text=texto.format(**self.campos()))
         self.contador.config(text=t('intro_pagina', n=n, total=self.TOTAL))
@@ -4368,9 +5796,16 @@ class JanelaIntro(Janela):
             x, y, r = px(5) + i * px(16), px(5), px(3.5) if i + 1 == n else px(3)
             cor = c['destaque'] if i + 1 == n else (c['fraco'] if i + 1 < n else c['fraquinho'])
             self.pontos.create_oval(x - r, y - r, x + r, y + r, fill=cor, outline=cor)
-        Ilustracoes(self.desenho, self.larg_il, self.alt_il).pagina(p, n)
-        deslizar(self.desenho, getattr(self, '_ultima_pagina', n), n)
+        if self.so_texto(n):
+            self.desenho.pack_forget()
+        else:
+            if not self.desenho.winfo_manager():
+                self.desenho.pack(pady=(0, px(16)), after=self.espaco)
+            Ilustracoes(self.desenho, self.larg_il, self.alt_il).pagina(p, n)
+            deslizar(self.desenho, getattr(self, '_ultima_pagina', n), n)
         self._ultima_pagina = n
+        self.escuro.mostrar(self.alvo(n))
+        self.escuro.por_perto(self)
 
     def proximo(self):
         if self.pagina == self.TOTAL:
@@ -4384,19 +5819,45 @@ class JanelaIntro(Janela):
             self.pagina -= 1
             self.mostrar()
 
+    def so_texto(self, n):
+        """As boas-vindas: só o texto, no meio do programa."""
+        return self.PREFIXO == 'intro' and n == 1
+
+    def alvo(self, n):
+        """O lugar da janela principal que esta página explica (nas boas-vindas, nenhum)."""
+        app = self.app
+        return (None, app.cartoes[0].chip, app.cartoes[1].chip, app.cartoes[2].chip, app.cartoes[3],
+                app.cartoes_modo, _linha_do_tempo_ou_painel(app), app.quadro_desfazer)[n - 1]
+
+    def pular(self):
+        """Sair no meio pede confirmação; na última página, fecha direto."""
+        if self.pagina < self.TOTAL:
+            janela = JanelaPular(self)
+            self.wait_window(janela)
+            if not janela.pulou:
+                return
+        self.fechar()
+
     def fechar(self):
         idiomas.salvar_config(**{self.CONFIG_VISTO: True})
         self.destroy()
 
+    def destroy(self):
+        super().destroy()
+        self.escuro.fechar()
+
 
 class JanelaModos(JanelaIntro):
-    """Tutorial "Resetar tudo × Voltar missões da história". Abre sozinho quando o passo 4 (escolher
-    o mapa) é liberado, até marcar "Não mostrar mais"; sempre abre pelo "Qual escolher?"."""
+    """Tutorial "Resetar tudo × Voltar missões da história". Só abre pelo "Qual escolher? Eu explico"."""
 
     TOTAL = 4
     PREFIXO = 'modos'
     TITULO_JANELA = 'modos_janela'
-    CONFIG_VISTO = 'visto_modos_1_0'
+    CONFIG_VISTO = 'visto_modos_1_1'
+
+    def alvo(self, n):
+        app = self.app
+        return (app.cartoes_modo, _linha_do_tempo_ou_painel(app), app.painel, app.quadro_desfazer)[n - 1]
 
 
 class JanelaComoDesfazer(JanelaIntro):
@@ -4407,7 +5868,12 @@ class JanelaComoDesfazer(JanelaIntro):
     TOTAL = 6
     PREFIXO = 'desfazer'
     TITULO_JANELA = 'desfazer_janela'
-    CONFIG_VISTO = 'visto_desfazer_1_0'
+    CONFIG_VISTO = 'visto_desfazer_1_1'
+
+    def alvo(self, n):
+        app = self.app
+        return (app.quadro_desfazer, app.bt_restaurar, app.bt_restaurar, app.bt_restaurar, app.bt_restaurar_save,
+                app.quadro_desfazer)[n - 1]
 
 
 class Ilustracoes:
@@ -4426,8 +5892,13 @@ class Ilustracoes:
 
     def texto(self, x, y, texto, cor='texto', tamanho=10, negrito=False, anchor='w', largura=None):
         opcoes = {'width': largura} if largura else {}
+        nome, texto = icones.separar(texto)
+        if nome and anchor in ('w', 'nw'):
+            tam = px(tamanho + 5)
+            self.img(x, y if anchor == 'nw' else y - tam // 2, icones.imagem(self.cv, nome, tam))
+            x += tam + px(5)
         return self.cv.create_text(x, y, text=texto, fill=self.c[cor], anchor=anchor,
-                                   font=temas.fonte(tamanho, 'bold') if negrito else temas.fonte(tamanho), **opcoes)
+                                   font=temas.fonte_desenho(tamanho, 'bold') if negrito else temas.fonte_desenho(tamanho), **opcoes)
 
     def caixa(self, x0, y0, x1, y1, fundo='sup', borda='borda', largura=1):
         return self.cv.create_rectangle(x0, y0, x1, y1, fill=self.c[fundo] if fundo else '',
@@ -4439,18 +5910,24 @@ class Ilustracoes:
         if estado != 'feito':
             cor = self.c['destaque_texto'] if estado == 'atual' else ('#ffffff' if estado in ('aviso', 'quente')
                                                                       else self.c['fraco'])
-            self.cv.create_text(x + tam / 2, y + tam / 2, text=str(numero), fill=cor, font=temas.fonte(9, 'bold'))
+            self.cv.create_text(x + tam / 2, y + tam / 2, text=str(numero), fill=cor, font=temas.fonte_desenho(9, 'bold'))
 
     def botao(self, x, y, texto, principal=True, tamanho=10):
-        f = temas.fonte(tamanho, 'bold') if principal else temas.fonte(tamanho)
+        nome, texto = icones.separar(texto)
+        f = temas.fonte_desenho(tamanho, 'bold') if principal else temas.fonte_desenho(tamanho)
         item = self.cv.create_text(0, 0, text=texto, font=f, anchor='nw')
         x0, y0, x1, y1 = self.cv.bbox(item)
         self.cv.delete(item)
-        lw, lh = x1 - x0 + px(28), y1 - y0 + px(14)
+        tam = px(tamanho + 5) if nome else 0
+        folga = tam + px(6) if nome else 0
+        lw, lh = x1 - x0 + px(28) + folga, y1 - y0 + px(14)
         fundo = self.c['destaque'] if principal else self.c['sup']
         self.img(x, y, comp.img_ret(self.cv, lw, lh, px(6), fundo, self.c['sup'],
                                     None if principal else self.c['borda'], 1.0))
-        self.cv.create_text(x + lw / 2, y + lh / 2, text=texto, font=f,
+        if nome:
+            self.img(x + px(14), y + (lh - tam) / 2, icones.imagem(
+                self.cv, nome, tam, self.c['destaque_texto'] if principal else None))
+        self.cv.create_text(x + (lw + folga) / 2, y + lh / 2, text=texto, font=f,
                             fill=self.c['destaque_texto'] if principal else self.c['texto'])
         return x + lw, y + lh
 
@@ -4518,25 +5995,7 @@ class Ilustracoes:
         self.pagina('intro', n)
 
     def _intro_1(self):
-        w, h = self.w, self.h
-        cartoes = (('Yukon Valley', False), ('Te Awaroa', True), ('Intisuyu', False))
-        cw, ch, gap = px(140), px(96), px(22)
-        x = (w - (3 * cw + 2 * gap)) / 2
-        y = (h - ch) / 2 - px(6)
-        for nome, recomeca in cartoes:
-            if recomeca:
-                self.img(x, y, comp.img_ret(self.cv, cw, ch, px(8), self.c['destaque_suave'], self.c['sup'],
-                                            self.c['destaque'], 1.5))
-            else:
-                self.img(x, y, comp.img_ret(self.cv, cw, ch, px(8), self.c['fundo'], self.c['sup'],
-                                            self.c['borda'], 1.0))
-            self.texto(x + cw / 2, y + px(30), nome, negrito=True, anchor='center')
-            if recomeca:
-                self.texto(x + cw / 2, y + px(62), t('il_recomeca'), 'destaque', 10, True, anchor='center')
-            else:
-                self.texto(x + cw / 2, y + px(62), t('il_mantem'), 'fraco', 10, anchor='center')
-            x += cw + gap
-
+        pass                        # só texto
 
     def _intro_3(self):
         c = self.c
@@ -4545,7 +6004,7 @@ class Ilustracoes:
         self.painel(y0, self.h - px(8))
         x = px(28)
         # etiqueta grande da plataforma + conta + selo
-        f = temas.fonte(10, 'bold')
+        f = temas.fonte_desenho(10, 'bold')
         item = self.cv.create_text(0, 0, text='STEAM', font=f, anchor='nw')
         b = self.cv.bbox(item)
         self.cv.delete(item)
@@ -4600,34 +6059,29 @@ class Ilustracoes:
         self.texto(x1 - px(24), by + bh / 2, '▾', 'fraco', 8, anchor='e')
         self.anel(x0 + px(10), by - px(4), x1 - px(10), by + bh + px(4))
         # linhas de mapas (a escolhida em destaque; uma com ⚠ de atualização do jogo)
-        linhas = (('Yukon Valley', 10, 10, False, False), ('Te Awaroa National Park', 5, 16, True, False),
-                  ('New England Mountains', 6, 7, False, True), ('Intisuyu', 2, 8, False, False))
-        ly = by + bh + px(10)
-        for nome, feitas, total, escolhida, alerta in linhas:
+        linhas = (('Yukon Valley', (10, 10), (35, 35), False, False),
+                  ('Emerald Coast', (5, 16), (12, 40), True, False),
+                  ('New England Mountains', (6, 7), (9, 30), False, True))
+        ly, alt = by + bh + px(9), px(33)
+        barra_larg = px(46)
+        barra_x = x1 - px(16) - barra_larg
+        texto_x = barra_x - px(83)
+        for nome, historia, secundarias, escolhida, alerta in linhas:
             fundo = c['sup']
             if escolhida:
                 fundo = c['destaque_suave']
-                self.caixa(x0 + px(8), ly, x1 - px(8), ly + px(24), 'destaque_suave', None)
-                self.caixa(x0 + px(8), ly, x0 + px(11), ly + px(24), 'destaque', None)
-            self.texto(x0 + px(20), ly + px(12), nome, tamanho=9, negrito=escolhida)
-            hx = x1 - px(16)
-            self.texto(hx, ly + px(12), t('hist_n', c=feitas, t=total), 'fraco', 8, anchor='e')
-            barra_x = hx - px(84) - px(64)
-            self.img(barra_x, ly + px(10), comp.img_barra(self.cv, feitas / total, c['destaque'], fundo))
+                self.caixa(x0 + px(8), ly, x1 - px(8), ly + alt - px(1), 'destaque_suave', None)
+                self.caixa(x0 + px(8), ly, x0 + px(11), ly + alt - px(1), 'destaque', None)
+            self.img(x0 + px(20), ly + alt / 2, comp.img_caixa(self.cv, escolhida, fundo), anchor='w')
+            self.texto(x0 + px(44), ly + alt / 2, nome, tamanho=9, negrito=escolhida)
+            for (c_, t_), chave, cor, dy in ((historia, 'hist_n', 'destaque', 10), (secundarias, 'sec_n', 'voltar', 23)):
+                self.texto(texto_x, ly + px(dy), t(chave, c=c_, t=t_), 'fraco', 7)
+                self.img(barra_x, ly + px(dy), comp.img_barra(self.cv, c_ / t_, c[cor], fundo, largura=barra_larg),
+                         anchor='w')
             if alerta:
-                self.texto(barra_x - px(10), ly + px(12), '⚠', 'aviso', 9, True, anchor='e')
-            ly += px(26)
+                self.img(texto_x - px(10), ly + alt / 2, icones.imagem(self.cv, 'alerta', px(13)), anchor='e')
+            ly += alt
 
-    def _intro_6(self):
-        c = self.c
-        x, larg = px(30), self.w - px(60)
-        self.texto(x, px(20), t('p5_titulo_um').upper(), 'fraco', 8, True)
-        self.texto(x, px(42), 'Revontuli Coast', negrito=True, tamanho=13)
-        self.texto(x, px(64), t('hist_n', c=5, t=8), 'fraco', 8)
-        fim = self.segmento(x, px(80), larg, 1)
-        self.anel(x - px(5), px(75), x + larg + px(5), fim + px(5))
-        self.texto(x + larg, fim + px(18), t('link_qual_escolher'), 'destaque', 8, anchor='e')
-        self.texto(x, fim + px(42), t('il_dois_caminhos'), 'destaque', 9, True, largura=larg)
     # --- tutorial "Resetar tudo × Voltar missões"
     def mini_historia(self, x, y, estados, titulo=None, cor_volta='aviso', alvo=None, atual=None, larg=None):
         """Linha do tempo pequena: estados = 'f' feita, 'v' volta, 'a' em andamento, 'z' zerada."""
@@ -4639,7 +6093,7 @@ class Ilustracoes:
             ly = y + i * px(22)
             if e == 'v':
                 self.caixa(x, ly, x + larg, ly + px(20), 'aviso_suave', 'aviso' if i == alvo else None)
-            simbolo, cor = {'f': ('✓', 'destaque'), 'v': ('↺', cor_volta), 'a': ('▶', 'destaque'),
+            simbolo, cor = {'f': ('✓', 'destaque'), 'v': ('↺', cor_volta), 'a': ('►', 'destaque'),
                             'z': ('○', 'fraquinho')}[e]
             self.texto(x + px(8), ly + px(10), str(i + 1), 'fraco', 7)
             self.texto(x + px(24), ly + px(10), simbolo, cor, 9, True)
@@ -4658,7 +6112,7 @@ class Ilustracoes:
     def _modos_1(self):
         larg = (self.w - px(84)) / 2
         x1, x2, y = px(30), px(30) + larg + px(24), px(30)
-        self.texto(x1, y, '🔄 ' + t('modo_resetar'), negrito=True, tamanho=10)
+        self.texto(x1, y, '↺ ' + t('modo_resetar'), negrito=True, tamanho=10)
         self.mini_historia(x1, y + px(24), 'zzzzzz', larg=larg)
         self.texto(x2, y, '⏪ ' + t('modo_voltar'), negrito=True, tamanho=10)
         self.mini_historia(x2, y + px(24), 'ffvvvz', alvo=2, atual=4, larg=larg)
@@ -4696,7 +6150,7 @@ class Ilustracoes:
         for i, tipo in enumerate(tipos):
             self.img(xs[i], y, img_ponto(self.cv, tipo, c['sup']), anchor='center')
             if tipo == 'alvo':
-                self.cv.create_text(xs[i], y, text='⏪', fill='#ffffff', font=temas.fonte(8))
+                self.cv.create_text(xs[i], y, text='«', fill='#ffffff', font=temas.fonte_desenho(13, 'bold'))
             self.texto(xs[i], y + px(20), str(i + 1), 'fraco', 7, anchor='center')
         self.texto(xs[2], y + px(36), t('tag_recomeca'), 'voltar', 8, anchor='center')
         self.texto(xs[4], y + px(36), t('tag_voce_esta'), 'fraco', 8, anchor='center')
@@ -4735,14 +6189,13 @@ class Ilustracoes:
         c = self.c
         alt = px(78)
         self.img(x, y, comp.img_ret(self.cv, larg, alt, px(6), c['sup'], c['sup'], c['borda'], 1.0))
-        self.texto(x + px(12), y + px(16), '↩  ' + t('desfazer').upper(), negrito=True, tamanho=8)
-        self.texto(x + larg - px(12), y + px(16), t('link_como_desfazer'), 'destaque', 8, anchor='e')
+        self.texto(x + larg - px(12), y + px(64), t('link_como_desfazer'), 'destaque', 8, anchor='e')
         meio = (larg - px(36)) / 2
         for i, chave in enumerate(('bt_restaurar_missoes', 'bt_restaurar_save_curto')):
             bx = x + px(12) + i * (meio + px(12))
-            fim_x, fim_y = self.botao(bx, y + px(32), t(chave), principal=False, tamanho=8)
+            fim_x, fim_y = self.botao(bx, y + px(14), t(chave), principal=False, tamanho=8)
             if destacar == i:
-                self.anel(bx - px(4), y + px(28), fim_x + px(4), fim_y + px(4))
+                self.anel(bx - px(4), y + px(10), fim_x + px(4), fim_y + px(4))
 
 
     def _intro_2(self):
@@ -4756,10 +6209,10 @@ class Ilustracoes:
             ly = y0 + px(14) + i * px(26)
             self.img(px(30), ly, comp.img_circulo(self.cv, estado, c['sup'], px(16)))
             if estado == 'aviso':
-                self.cv.create_text(px(38), ly + px(8), text='!', fill='#ffffff', font=temas.fonte(7, 'bold'))
+                self.cv.create_text(px(38), ly + px(8), text='!', fill='#ffffff', font=temas.fonte_desenho(7, 'bold'))
             self.texto(px(54), ly + px(8), t(chave), 'texto' if estado == 'feito' else 'aviso', 9)
         # botão "Ver detalhes" à direita, com o anel
-        item = self.cv.create_text(0, 0, text='🔎 ' + t('bt_ver_detalhes'), font=temas.fonte(9), anchor='nw')
+        item = self.cv.create_text(0, 0, text='      ' + t('bt_ver_detalhes'), font=temas.fonte_desenho(9), anchor='nw')
         b = self.cv.bbox(item)
         self.cv.delete(item)
         bx = self.w - px(34) - (b[2] - b[0] + px(28))
@@ -4798,10 +6251,12 @@ class Ilustracoes:
         d = lambda dias: idiomas.data(datetime.datetime.combine(hoje - datetime.timedelta(days=dias),
                                                                  datetime.time()))
         fim = self.lista_backups(px(36), px(36), self.w - px(72), [
-            (d(9), '🔒 ' + t('backup_original'), True),
             (d(0), t('titulo_reset', nomes='Te Awaroa National Park'), False),
-            (d(2), t('titulo_reset', nomes='Yukon Valley'), False)], selecionada=1, titulo=t('rest_titulo'))
-        self.botao(px(36), fim + px(14), t('bt_restaurar_este'), tamanho=8)
+            (d(2), t('titulo_reset', nomes='Yukon Valley'), False),
+            (d(9), '🔒 ' + t('backup_original'), True)], selecionada=0, titulo=t('rest_titulo'))
+        self.texto(px(36), fim + px(25), t('rest_todas_reservas') + '  ▾',
+                   'destaque', tamanho=8, negrito=True)
+        self.texto(px(245), fim + px(25), 'Te Awaroa National Park', 'fraco', tamanho=8)
 
     def _desfazer_3(self):
         c = self.c
@@ -4828,9 +6283,9 @@ class Ilustracoes:
         d = lambda dias: idiomas.data(datetime.datetime.combine(hoje - datetime.timedelta(days=dias),
                                                                  datetime.time()))
         fim = self.lista_backups(px(36), px(36), self.w - px(72), [
-            (d(9), '🔒 ' + t('backup_original'), True),
             (d(0), t('titulo_reset', nomes='Te Awaroa National Park'), False),
-            (d(2), t('titulo_reset', nomes='Yukon Valley'), False)], selecionada=0, titulo=t('rest_titulo'))
+            (d(2), t('titulo_reset', nomes='Yukon Valley'), False),
+            (d(9), '🔒 ' + t('backup_original'), True)], selecionada=2, titulo=t('rest_titulo'))
         self.texto(px(36), fim + px(22), t('il_original_sempre'), 'destaque', 9, True)
 
     def _desfazer_5(self):
@@ -4849,7 +6304,13 @@ class Ilustracoes:
             self.circulo(x, yy, 'atual' if i == 0 else 'espera', i + 1)
             self.texto(x + px(42), yy + px(13), t(chave), tamanho=11, negrito=(i == 1))
 
+    def _intro_6(self):
+        self._modos_1()
+
     def _intro_7(self):
+        self._modos_2()
+
+    def _intro_8(self):
         x, y = px(48), px(30)
         for i, chave in enumerate(('il_abra_jogo', 'il_local', 'il_entre_mapa')):
             yy = y + i * px(48)
@@ -4999,7 +6460,7 @@ class JanelaDefender(Janela):
         self.caminho.insert(0, os.path.dirname(caminho_do_programa()))   # a pasta, para a barra de endereço
         self.caminho.state(['readonly'])
         self.caminho.pack(side='left', fill='x', expand=True)
-        self.bt_copiar = ttk.Button(caixa, text=t('bt_copiar'), command=self.copiar)
+        self.bt_copiar = icones.Botao(caixa, text=t('bt_copiar'), command=self.copiar)
         self.bt_copiar.pack(side='left', padx=(px(8), 0))
         self.copiado = rotulo(direita, '', 'destaque', 9, anchor='w')
         self.copiado.pack(fill='x', pady=(px(4), 0))
@@ -5008,11 +6469,11 @@ class JanelaDefender(Janela):
 
         bts = ttk.Frame(corpo)
         bts.grid(row=3, column=0, columnspan=2, sticky='ew', pady=(px(14), 0))
-        self.bt_seguranca = ttk.Button(bts, text=t('bt_abrir_seguranca'), command=app.abrir_seguranca)
+        self.bt_seguranca = icones.Botao(bts, text=t('bt_abrir_seguranca'), command=app.abrir_seguranca)
         self.bt_seguranca.pack(side='left')
-        self.bt_proximo = ttk.Button(bts, style='Primario.TButton', command=self.proximo)
+        self.bt_proximo = icones.Botao(bts, style='Primario.TButton', command=self.proximo)
         self.bt_proximo.pack(side='right')
-        self.bt_voltar = ttk.Button(bts, text=t('intro_voltar'), command=self.voltar)
+        self.bt_voltar = icones.Botao(bts, text=t('intro_voltar'), command=self.voltar)
         self.bt_voltar.pack(side='right', padx=px(8))
         corpo.columnconfigure(1, weight=1)
         self.mostrar()
@@ -5144,17 +6605,17 @@ class JanelaVerificacao(Janela):
         if self.app.onedrive_fechado and not diagnostico.esta_aberto('onedrive.exe'):
             linha = ttk.Frame(dentro)
             linha.pack(fill='x', pady=(px(8), 0))
-            ttk.Button(linha, text=t('bt_reabrir_onedrive'), command=self.reabrir_onedrive).pack(side='right')
-        ttk.Button(self.barra, text=t('bt_verificar_de_novo'), command=self.verificar_de_novo).pack(side='left')
+            icones.Botao(linha, text=t('bt_reabrir_onedrive'), command=self.reabrir_onedrive).pack(side='right')
+        icones.Botao(self.barra, text=t('bt_verificar_de_novo'), command=self._verificar_pelo_botao).pack(side='left')
         self.bt_seguir = None
         if self.modo == 'antes':
-            ttk.Button(self.barra, text=t('bt_cancelar'), command=self.cancelar).pack(side='right')
+            icones.Botao(self.barra, text=t('bt_cancelar'), command=self.cancelar).pack(side='right')
             if r.impedimentos:
-                bt = ttk.Button(self.barra, text=t('bt_continuar_mesmo_assim'), command=self.continuar_mesmo_assim)
+                bt = icones.Botao(self.barra, text=t('bt_continuar_mesmo_assim'), command=self.continuar_mesmo_assim)
                 if r.jogo_aberto:
                     bt.state(['disabled'])   # com o jogo aberto, a alteração seria recusada de qualquer jeito
             else:
-                bt = ttk.Button(self.barra, text=t('bt_continuar'), style='Primario.TButton', command=self.seguir)
+                bt = icones.Botao(self.barra, text=t('bt_continuar'), style='Primario.TButton', command=self.seguir)
             bt.pack(side='right', padx=px(8))
             self.bt_seguir = bt
         elif estado == 'impede':
@@ -5162,11 +6623,11 @@ class JanelaVerificacao(Janela):
             self.link_sair = comp.Link(self.barra, t('verif_sair_do_programa'), self.sair_do_programa, tamanho=9)
             self.link_sair.pack(side='right', padx=(px(12), 0))
         elif estado == 'atencao':
-            self.bt_seguir = ttk.Button(self.barra, text=t('bt_li_pode_seguir'), style='Primario.TButton',
+            self.bt_seguir = icones.Botao(self.barra, text=t('bt_li_pode_seguir'), style='Primario.TButton',
                                         command=self.li_os_avisos)
             self.bt_seguir.pack(side='right')
         else:
-            self.bt_seguir = ttk.Button(self.barra, text=t('bt_fechar'), style='Primario.TButton',
+            self.bt_seguir = icones.Botao(self.barra, text=t('bt_fechar'), style='Primario.TButton',
                                         command=self.cancelar)
             self.bt_seguir.pack(side='right')
         self._agendar_auto()
@@ -5194,10 +6655,10 @@ class JanelaVerificacao(Janela):
             chave = item.dados['programa'].chave
         bt = None
         if chave in self.BOTOES_FECHAR:
-            bt = ttk.Button(botoes, text=t(self.BOTOES_FECHAR[chave]),
+            bt = icones.Botao(botoes, text=t(self.BOTOES_FECHAR[chave]),
                             command=lambda c=chave: self.fechar_programa(c))
         elif item.tipo == 'somente_leitura':
-            bt = ttk.Button(botoes, text=t('bt_corrigir'), command=lambda i=item: self.corrigir(i))
+            bt = icones.Botao(botoes, text=t('bt_corrigir'), command=lambda i=item: self.corrigir(i))
         if bt is not None:
             bt.pack()
             self.botoes_itens.append(bt)
@@ -5245,6 +6706,9 @@ class JanelaVerificacao(Janela):
             self.app.destroy()
 
     # --------------------------------------------------------------- botões
+    def _verificar_pelo_botao(self):
+        self.verificar_de_novo()
+
     def verificar_de_novo(self, mensagem=''):
         self.resultado = self.app.verificar_agora()
         self.mensagem.config(text=mensagem, fg=temas.cor('aviso'))
@@ -5291,7 +6755,7 @@ class JanelaVerificacao(Janela):
 
     def continuar_mesmo_assim(self):
         if messagebox.askyesno(TITULO, t('confirmar_continuar_risco'), icon='warning', parent=self):
-            registro.log('Verificação: o usuário escolheu "Continuar mesmo assim".', 'AVISO')
+            registro.log(t('texto_cotw_app_5770'), 'AVISO')
             self.seguir()
 
     def seguir(self):
@@ -5321,7 +6785,7 @@ class JanelaVerificacao(Janela):
 class JanelaErro(Janela):
     """Janela de erro: o que aconteceu, a causa encontrada (quando der) e "Copiar detalhes"."""
 
-    def __init__(self, app, mensagem, causa, erro, contexto, parent=None):
+    def __init__(self, app, mensagem, causa, erro, contexto, parent=None, *, pendente=False):
         super().__init__(app, t('erro_titulo'), parent=parent, redimensionar=True)
         self.minsize(px(560), px(320))
         c = temas.CORES[temas.atual()]
@@ -5337,7 +6801,7 @@ class JanelaErro(Janela):
         icone.itemconfigure(icone._txt, fill='#ffffff')
         icone.pack(side='left', padx=(0, px(12)))
         rotulo(cab, t('erro_titulo').upper(), 'erro', 14, negrito=True).pack(side='left')
-        self.frase = app.zoeira.texto('J12')
+        self.frase = t('interrupcao_bloqueio') if pendente else app.zoeira.texto('J12')
         if self.frase:
             rotulo(corpo, self.frase, 'fraco', 10, wraplength=px(620), justify='left').pack(anchor='w', pady=(px(10), 0))
         texto = mensagem
@@ -5357,10 +6821,10 @@ class JanelaErro(Janela):
         self.aviso.pack(anchor='w')
         bts = ttk.Frame(corpo)
         bts.pack(fill='x', pady=(px(8), 0))
-        ttk.Button(bts, text=t('bt_copiar_detalhes'), command=self.copiar).pack(side='left')
-        ttk.Button(bts, text=t('bt_abrir_pasta_logs'), command=app.abrir_logs).pack(side='left', padx=px(8))
-        ttk.Button(bts, text=t('bt_fechar'), command=self.destroy).pack(side='right')
-        self.bt_enviar_erro = ttk.Button(bts, text=t('bt_enviar_erro'), style='Primario.TButton',
+        icones.Botao(bts, text=t('bt_copiar_detalhes'), command=self.copiar).pack(side='left')
+        icones.Botao(bts, text=t('bt_abrir_pasta_logs'), command=lambda: app.abrir_logs(parent=self)).pack(side='left', padx=px(8))
+        icones.Botao(bts, text=t('bt_fechar'), command=self.destroy).pack(side='right')
+        self.bt_enviar_erro = icones.Botao(bts, text=t('bt_enviar_erro'), style='Primario.TButton',
                                          command=lambda: JanelaSugestao(app, 'erro', self.detalhes_sem_log,
                                                                         parent=self))
         self.bt_enviar_erro.pack(side='right', padx=(0, px(8)))
@@ -5370,10 +6834,10 @@ class JanelaErro(Janela):
     def _montar_detalhes(self, erro, contexto):
         import traceback
         linhas = [f'Mission Rewind {VERSAO}', f'Operação: {contexto}', '', self.texto, '',
-                  'Erro técnico: ' + repr(erro)]
+                  t('texto_cotw_app_5849') + repr(erro)]
         original = getattr(erro, 'original', None)
         if original is not None:
-            linhas.append('Erro original: ' + repr(original))
+            linhas.append(t('texto_cotw_app_5852') + repr(original))
         if isinstance(erro, BaseException) and erro.__traceback__:
             linhas.append(''.join(traceback.format_exception(type(erro), erro, erro.__traceback__)).rstrip())
         self.detalhes_sem_log = registro.mascarar('\n'.join(linhas))   # "Enviar este erro" (log só com a caixinha)
@@ -5418,11 +6882,11 @@ class Caixa(Janela):
         bts = ttk.Frame(corpo)
         bts.pack(fill='x', pady=(px(20), 0))
         if perguntar:
-            self.bt_sim = ttk.Button(bts, text=t('cx_sim'), style='Primario.TButton', command=self.sim)
+            self.bt_sim = icones.Botao(bts, text=t('cx_sim'), style='Primario.TButton', command=self.sim)
             self.bt_sim.pack(side='right')
-            ttk.Button(bts, text=t('cx_nao'), command=self.nao).pack(side='right', padx=(0, px(10)))
+            icones.Botao(bts, text=t('cx_nao'), command=self.nao).pack(side='right', padx=(0, px(10)))
         else:
-            self.bt_sim = ttk.Button(bts, text=t('cx_ok'), style='Primario.TButton', command=self.sim)
+            self.bt_sim = icones.Botao(bts, text=t('cx_ok'), style='Primario.TButton', command=self.sim)
             self.bt_sim.pack(side='right')
         self.bind('<Return>', lambda e: self.sim())
         self.bind('<Escape>', lambda e: self.nao())
@@ -5467,25 +6931,6 @@ class _CaixasDoApp:
 
 
 messagebox = _CaixasDoApp()
-
-
-def _linha_do_mapa(w):
-    """Clique dentro de uma linha da lista de mapas: o balão aponta para a linha inteira."""
-    x = w
-    while x is not None:
-        if isinstance(x, LinhaMapa):
-            return x
-        x = getattr(x, 'master', None)
-    return w
-
-
-def _dentro_de(w, pai):
-    """True se o widget w é o próprio `pai` ou está dentro dele."""
-    while w is not None:
-        if w is pai:
-            return True
-        w = getattr(w, 'master', None)
-    return False
 
 
 def _visivel(w):
@@ -5612,362 +7057,269 @@ class Pulso:
         self._partes = partes
 
 
+def _nivel(fala):
+    """'raro' (dourado), 'importante' (borda laranja e alerta) ou 'comum'."""
+    if fala.estilo == 'raro':
+        return 'raro'
+    return 'importante' if getattr(fala, 'importante', False) else 'comum'
+
+
+def _cores_da_fala(fala, invertido):
+    """(fundo, texto, borda, detalhe) da mensagem. No balão, o comum usa as cores do outro tema."""
+    nome = temas.atual()
+    if invertido:
+        nome = 'escuro' if nome == 'claro' else 'claro'
+    c = temas.CORES[nome]
+    nivel = _nivel(fala)
+    if nivel == 'raro':
+        if temas.daltonismo() == 'nenhum' and not temas.ACESSIBILIDADE['contraste']:
+            return '#f5d67b', '#2e2205', '#b98a1a', '#6b4a00'
+        c = temas.CORES[temas.atual()]
+        return c['aviso_suave'], c['texto'], c['aviso'], c['aviso']
+    if nivel == 'importante':
+        return c['sup'], c['texto'], c['voltar'], c['voltar']
+    return c['sup'], c['texto'], c['borda'], c['destaque']
+
+
+class Purpurina:
+    """Brilhinhos na borda dourada (parados com "Reduzir animações")."""
+
+    def __init__(self, canvas, larg, alt, n=26):
+        self.cv, self.itens = canvas, []
+        sorte = random.Random(7)
+        for _ in range(n):
+            x = sorte.randint(4, max(5, larg - 5))
+            y = sorte.choice((sorte.randint(2, 6), sorte.randint(max(7, alt - 9), max(8, alt - 4))))
+            r = sorte.choice((1, 1, 2))
+            self.itens.append(canvas.create_oval(x - r, y - r, x + r, y + r, width=0, fill='#fffbe6'))
+        if not temas.menos_animacoes():
+            self._brilhar(0)
+
+    def _brilhar(self, i):
+        try:
+            for k, item in enumerate(self.itens):
+                self.cv.itemconfigure(item, fill=('#fffbe6', '#d9a520', '#ffffff')[(k * 7 + i) % 3])
+            self.cv._root().after(170, lambda: self._brilhar(i + 1))
+        except tk.TclError:
+            pass
+
+
+class CaixaDeFala(tk.Frame):
+    """Mensagem dentro da própria janela em que a ação aconteceu."""
+
+    def __init__(self, pai, fala, largura=None):
+        fundo, texto, borda, detalhe = _cores_da_fala(fala, False)
+        nivel = _nivel(fala)
+        if nivel == 'comum':
+            fundo, borda = temas.cor('destaque_suave'), temas.cor('destaque')
+        elif nivel == 'importante':
+            fundo = temas.cor('voltar_suave')
+        super().__init__(pai, bg=fundo, highlightbackground=borda, highlightthickness=2)
+        self.fala = fala
+        largura = largura or px(440)
+        if nivel == 'raro':
+            faixa = tk.Canvas(self, height=px(12), bg=fundo, highlightthickness=0, width=px(100))
+            faixa.pack(fill='x')
+            Purpurina(faixa, largura, px(12))
+        linha = tk.Frame(self, bg=fundo)
+        linha.pack(fill='x', padx=px(12), pady=(px(2), px(10)) if nivel == 'raro' else px(9))
+        do_texto, limpo = icones.separar(fala.texto)      # o símbolo do texto vira o ícone (nunca dois)
+        icone = {'raro': 'ovo', 'importante': 'alerta'}.get(nivel) or do_texto or 'conversa'
+        icones.Icone(linha, icone, px(22), detalhe, fundo, animar=True).pack(side='left', anchor='n', padx=(0, px(10)))
+        textos = tk.Frame(linha, bg=fundo)
+        textos.pack(side='left', fill='x', expand=True)
+        if nivel == 'raro':
+            selo = getattr(fala, 'selo', '') or ''
+            titulo = rotulo(textos, t('balao_raro') + (f' · {selo}' if selo else ''), tamanho=9, negrito=True,
+                            fundo=fundo)
+            titulo.config(fg=detalhe)
+            titulo.pack(anchor='w')
+        self.texto = rotulo(textos, limpo, fundo=fundo, wraplength=largura - px(70), justify='left')
+        self.texto.config(fg=texto)
+        self.texto.pack(anchor='w')
+
+
+class JanelaRecado(Janela):
+    """Mensagem grande demais para o balão."""
+
+    def __init__(self, app, fala):
+        super().__init__(app, TITULO)
+        corpo = ttk.Frame(self, padding=px(18))
+        corpo.pack(fill='both', expand=True)
+        CaixaDeFala(corpo, fala, px(520)).pack(fill='x')
+        icones.Botao(corpo, text=t('bt_entendi'), style='Primario.TButton', command=self.destroy).pack(
+            anchor='e', pady=(px(14), 0))
+        self.bind('<Escape>', lambda e: self.destroy())
+
+
 class Balao:
-    """Balão de mensagem que aparece PERTO de onde a pessoa está mexendo (botão, passo, lista,
-    menu), com uma setinha apontando para lá. Sem um lugar, aparece no alto do painel do mapa.
+    """Recado em cima do logo e do nome, no alto da janela principal. O tamanho acompanha o texto."""
 
-    Nasce junto do lugar, some sozinho em ~6 s (a barrinha mostra o tempo) e espera enquanto o mouse
-    está em cima. Estilos: 'comum', 'dica' (etiqueta laranja) e 'raro' (dourado, com um brilho
-    que passa uma vez). Nunca há dois ao mesmo tempo: um novo substitui o anterior.
-    Com "Reduzir animações", ele só aparece e some (sem subir, sem brilho, sem barrinha andando)."""
-
-    DURACAO = 6000          # ms na tela para texto maior
-    DURACAO_CURTA = 4000    # ms para texto curto (até LIMITE_CURTO letras, mais ou menos 2 linhas)
-    LIMITE_CURTO = 60
+    MINIMO, MAXIMO, POR_LETRA = 4000, 14000, 60      # ms na tela: 3 s + 0,06 s por letra
+    PASSO = 20
+    ESMAECER = 180
 
     @classmethod
     def duracao_de(cls, fala):
-        """Texto curto: 4 s; maior (ou achado raro, que tem link para a coleção): 6 s."""
-        if fala.estilo == 'raro' or getattr(fala, 'colecao', False) or len(fala.texto) > cls.LIMITE_CURTO:
-            return cls.DURACAO
-        return cls.DURACAO_CURTA
-    PASSO = 20          # ms entre um quadro e outro da barrinha do tempo (antes 100: andava aos pulos)
-    ENTRADA = 200       # ms do esmaecer ao aparecer
-    SAIDA = 170         # ms do esmaecer ao sumir
+        return int(max(cls.MINIMO, min(cls.MAXIMO, 3000 + cls.POR_LETRA * len(fala.texto))))
 
     def __init__(self, app):
         self.app = app
         self.canvas = None
         self.fala = None
         self._vez = 0
-        self.depois = None      # balão que vem logo depois deste (ex.: "Psiu" do 1º achado raro)
-        self.perto = None
-        self.seta = None
-        self.seta_jan = None
-        self.seta_xy = (0, 0)
+        self.fila = []           # recados que saem depois deste, um de cada vez
         self.janela = None
-        self.x = self.y = 0
-        self.lado = None
-        app.bind('<Configure>', self._janela_mexeu, add='+')
+        self._tique = None
 
-    def mostrar(self, fala, perto=None, acima=False):
-        self.fechar()
-        self.perto = perto
+    def area(self):
+        """(x, y, largura, altura) livre: do logo até 1 cm antes de "Como usar", e do alto da janela
+        até o começo da faixa dos passos."""
         app = self.app
-        # cores INVERTIDAS (as do outro tema): balão escuro no app claro e claro no app escuro, para
-        # destacar (com as cores do próprio tema, ele ficava apagado em cima do app)
-        c = temas.CORES['escuro' if temas.atual() == 'claro' else 'claro']
-        raro, dica = fala.estilo == 'raro', fala.estilo == 'dica'
-        fundo = c['aviso_suave'] if raro else c['sup']
-        borda = c['aviso_borda'] if raro else c['borda']
-        cor_rot = c['aviso'] if raro else (c.get('voltar', c['aviso']) if dica else c['destaque'])
-        rot = ('🥚 ' + t('balao_raro')) if raro else ('💡 ' + t('balao_dica')) if dica else NOME_BALAO
-        if getattr(fala, 'rotulo', None):
-            rot = '💡 ' + fala.rotulo
-        if getattr(fala, 'selo', None):
-            rot += '  ·  ' + fala.selo
-        larg = px(340)
-        pad = px(14)
-        # O balão é uma janelinha própria (sem borda do Windows), por cima da principal: assim ele
-        # pode esmaecer ao abrir e fechar e nunca fica escondido atrás do menu de configurações.
-        jan = tk.Toplevel(app)
-        jan.withdraw()
-        jan.overrideredirect(True)
-        jan.transient(app)
-        jan.configure(bg=fundo)
-        cv = tk.Canvas(jan, width=larg, height=px(60), bg=fundo, highlightthickness=1,
-                       highlightbackground=borda, bd=0)
+        app.update_idletasks()
+        x = app.cabecalho_balao.winfo_rootx() - app.winfo_rootx()
+        fim = app.controles_topo.winfo_rootx() - app.winfo_rootx() - int(app.winfo_fpixels('1c'))
+        base = app.faixa_passos.winfo_rooty() - app.winfo_rooty()
+        return x, 0, max(px(180), fim - x), max(px(36), base)
+
+    def mostrar(self, fala):
+        from tkinter import font as tkfont
+        self.fechar()
+        app = self.app
+        fundo, cor_texto, borda, detalhe = _cores_da_fala(fala, True)
+        nivel = _nivel(fala)
+        ax, ay, aw, ah = self.area()
+        pad, lado, espesso = px(12), px(22), 2 if nivel != 'comum' else 1
+        link = getattr(fala, 'colecao', False)
+        f = temas.fonte(10)
+        esquerda = pad + lado + px(10)
+        direita = px(30)
+        if link:
+            direita += tkfont.Font(font=temas.fonte(9, 'bold', 'underline')).measure(t('balao_ver_colecao')) + px(14)
+        prefixo = ''
+        if nivel == 'raro':
+            prefixo = t('balao_raro') + (f' · {fala.selo}' if getattr(fala, 'selo', None) else '') + ': '
+        icone_texto, limpo = icones.separar(fala.texto)
+        texto = prefixo + limpo
+        medida = tkfont.Font(font=f)
+        natural = max(medida.measure(linha) for linha in texto.split('\n')) + px(4)
+        largura_texto = min(aw - esquerda - direita, max(px(140), natural))
+        jan = tk.Frame(app, bg=fundo)
+        cv = tk.Canvas(jan, bg=fundo, highlightthickness=espesso, highlightbackground=borda, bd=0)
+        item = cv.create_text(esquerda, 0, text=texto, anchor='nw', font=f, width=largura_texto, fill=cor_texto,
+                              tags='texto')
+        x0, y0, x1, y1 = cv.bbox(item)
+        if y1 - y0 + px(12) + 2 * espesso > ah - px(4):      # apertou: letra um pouco menor
+            cv.itemconfigure(item, font=temas.fonte(9))
+            x0, y0, x1, y1 = cv.bbox(item)
+        # cobre o logo, o nome e o subtítulo por inteiro
+        cab = app.cabecalho_balao
+        alt = max(min(ah - px(6), cab.winfo_height() + px(10)), y1 - y0 + px(12)) + 2 * espesso
+        if alt > ah:            # não cabe com conforto: vai para uma janela
+            jan.destroy()
+            JanelaRecado(app, fala)
+            return
+        larg = min(aw, max(esquerda + (x1 - x0) + direita, app.subtitulo.winfo_rootx()
+                           + app.subtitulo.winfo_reqwidth() - cab.winfo_rootx() + px(16)))
+        cv.config(width=larg, height=alt)
+        cv.coords(item, esquerda, (alt - (y1 - y0)) / 2)
         cv.pack()
+        nome = {'raro': 'ovo', 'importante': 'alerta'}.get(nivel) or icone_texto or 'conversa'
+        self._icone = (nome, lado, detalhe, cv.create_image(pad + lado / 2, alt / 2,
+                                                            image=icones.imagem(app, nome, lado, detalhe)))
+        if nivel == 'raro':
+            Purpurina(cv, larg, alt)
         self.janela, self.canvas, self.fala = jan, cv, fala
-        self._vez += 1
-        vez = self._vez
-        cv.create_text(pad, pad, text=rot.upper(), anchor='nw', fill=cor_rot, font=temas.fonte(8, 'bold'),
-                       tags='texto')
-        txt = cv.create_text(pad, pad + px(18), text=fala.texto, anchor='nw', fill=c['texto'],
-                             font=temas.fonte(10), width=larg - pad - px(30), tags='texto')
-        x0, y0, x1, y1 = cv.bbox(txt)
         self.link_colecao = None
-        if getattr(fala, 'colecao', False):    # achado raro: link para a coleção no Hall da fama
-            self.link_colecao = cv.create_text(pad, y1 + px(6), text=t('balao_ver_colecao'), anchor='nw',
-                                               fill=cor_rot, font=temas.fonte(9, 'bold', 'underline'),
-                                               tags=('texto', 'colecao'))
-            cv.tag_bind('colecao', '<Button-1>', lambda e: (self.fechar(), app.abrir_hall()))
+        if link:
+            self.link_colecao = cv.create_text(larg - px(28), alt / 2, text=t('balao_ver_colecao'), anchor='e',
+                                               fill=detalhe, font=temas.fonte(9, 'bold', 'underline'), tags='colecao')
+            cv.tag_bind('colecao', '<Button-1>', lambda e: (self.fechar(), app.abrir_hall(), self._proximo()))
             cv.tag_bind('colecao', '<Enter>', lambda e: cv.config(cursor='hand2'))
             cv.tag_bind('colecao', '<Leave>', lambda e: cv.config(cursor=''))
-            y1 = cv.bbox(self.link_colecao)[3]
-        alt = y1 + pad
-        cv.config(height=alt)
-        self.altura = alt
-        self.x_fechar = cv.create_text(larg - px(12), px(12), text='✕', fill=c['fraquinho'],
-                                       font=temas.fonte(10), tags=('texto', 'fechar'))
+        self.x_fechar = cv.create_text(larg - px(13), px(13), text='✕', fill=detalhe, font=temas.fonte(9),
+                                       tags='fechar')
         cv.tag_bind('fechar', '<Button-1>', lambda e: self._terminar())
-        self.barra = cv.create_rectangle(0, alt - max(2, px(3)), larg, alt + 1, fill=cor_rot, width=0)
+        self.barra = cv.create_rectangle(0, alt - px(3), larg, alt + 2, fill=detalhe, width=0)
         self.duracao = self.restante = self.duracao_de(fala)
         self.parado = False
         cv.bind('<Enter>', lambda e: setattr(self, 'parado', True))
         cv.bind('<Leave>', lambda e: setattr(self, 'parado', False))
         if fala.codigo.startswith('P'):     # recado do canal: clicar abre o YouTube
             cv.config(cursor='hand2')
-            cv.tag_bind('texto', '<Button-1>', lambda e: abrir_link(LINK_YOUTUBE), add='+')
-        app.update_idletasks()
-        x, y, lado, seta = self._posicao(larg, alt, perto, acima)
-        self.lado = lado
-        self.x, self.y = x, y
-        animar = not temas.menos_animacoes()
-        # Já nasce no lugar certo (com a setinha) e só esmaece: nada desliza nem "pula"
+            def abrir_canal(e):                     # o balão inteiro vale, menos o ✕ e a coleção
+                marcas = cv.gettags('current')
+                if 'fechar' not in marcas and 'colecao' not in marcas:
+                    abrir_link(LINK_YOUTUBE)
+            cv.bind('<Button-1>', abrir_canal, add='+')
+        jan.place(x=ax, y=ay + (ah - alt) // 2)
+        tk.Misc.lift(jan)
+        self._cores = [(item, cor_texto), (self.x_fechar, detalhe), (self.barra, detalhe)]
+        if self.link_colecao:
+            self._cores.append((self.link_colecao, detalhe))
+        self._moldura = (fundo, borda)
+        vez = self._vez
+        if temas.menos_animacoes():
+            self._pronto(vez)
+        else:
+            self._esmaecer(vez, time.perf_counter(), True)
+            if nome in icones.ANIMADOS:
+                self._mexer(vez, 0)
+
+    def _tingir(self, f):
+        """0 = da cor da janela (invisível), 1 = cores do balão."""
+        base = temas.cor('fundo')
+        fundo, borda = self._moldura
+        cor = temas._misturar(base, fundo, f)
+        self.canvas.config(bg=cor, highlightbackground=temas._misturar(base, borda, f))
+        for item, c in self._cores:
+            self.canvas.itemconfigure(item, fill=temas._misturar(cor, c, f))
+
+    def _esmaecer(self, vez, inicio, entrando):
+        if vez != self._vez or self.canvas is None:
+            return
+        f = min(1.0, (time.perf_counter() - inicio) * 1000 / self.ESMAECER)
         try:
-            if animar:
-                jan.attributes('-alpha', 0.0)
-            self._colocar(jan, x, y)
-            jan.deiconify()
+            self._tingir(f if entrando else 1 - f)
         except tk.TclError:
             return
-        if lado != 'dentro' and seta is not None:
-            self._desenhar_seta(perto, x, y, larg, alt, lado, seta, fundo, borda, invisivel=animar)
-        raiz = app._root()
-        if animar:
-            inicio = time.perf_counter()
+        if f < 1:
+            self._tique = self.app.after(QUADRO, lambda: self._esmaecer(vez, inicio, entrando))
+        elif entrando:
+            self._pronto(vez)
+        else:
+            self.fechar()
+            self._proximo()
 
-            def surgir():
-                if vez != self._vez:
-                    return
-                f = min(1.0, (time.perf_counter() - inicio) * 1000 / self.ENTRADA)
-                f = 1 - (1 - f) ** 2                      # desacelera no fim
-                try:
-                    for j in (jan, self.seta_jan):
-                        if j is not None:
-                            j.attributes('-alpha', f)
-                except tk.TclError:
-                    return
-                if f < 1.0:
-                    raiz.after(QUADRO, surgir)
-                elif raro:
-                    self._brilho(vez, fundo, larg, alt)
-            surgir()
+    def _mexer(self, vez, i):
+        """Balanço do ovinho, giro do voltar ou pulso do alerta."""
+        import math
+        if vez != self._vez or self.canvas is None or i > 48:
+            return
+        nome, lado, cor, item = self._icone
+        fase = math.sin(i / 4)
+        giro, escala = 0, 1.0
+        if nome == 'ovo':
+            giro = round(fase * 14)
+        elif nome == 'voltar':
+            giro = i * 15 % 360
+        else:
+            escala = round(0.88 + 0.12 * abs(fase), 2)
+        try:
+            self.canvas.itemconfigure(item, image=icones.imagem(self.app, nome, lado, cor, giro, escala))
+        except tk.TclError:
+            return
+        self.app.after(45, lambda: self._mexer(vez, i + 1))
+
+    def _pronto(self, vez):
         self._ultimo_tique = time.perf_counter()
-        raiz.after(self.PASSO, lambda: self._contar(vez))
-
-    def _colocar(self, jan, x, y):
-        """Põe a janelinha em (x, y) contados a partir do canto da janela principal."""
-        app = self.app
-        jan.geometry(f'+{app.winfo_rootx() + int(x)}+{app.winfo_rooty() + int(y)}')
-
-    def _janela_mexeu(self, evento):
-        """A janela principal mudou de lugar ou de tamanho: o balão vai junto."""
-        if evento.widget is not self.app or self.janela is None:
-            return
-        try:
-            self._colocar(self.janela, self.x, self.y)
-            if self.seta_jan is not None:
-                self._colocar(self.seta_jan, *self.seta_xy)
-        except tk.TclError:
-            pass
-
-    SETA = 9
-
-    def _posicao(self, larg, alt, perto, acima=False):
-        """(x, y, lado, ponto da seta). AO LADO do lugar (direita; sem espaço, esquerda), para não
-        tampar onde a pessoa vai clicar em seguida; passos da faixa de cima: embaixo. Lugar grande:
-        dentro dele, no alto à direita. Sem lugar: no painel do mapa. Nunca em cima da faixa do
-        mapa (foto e brasão): se cobrir, desce para logo abaixo dela."""
-        app = self.app
-        W, H = app.winfo_width(), app.winfo_height()
-        m, g = px(12), px(self.SETA) + px(3)
-        protegidas = self._areas_protegidas(perto)
-        evitar = protegidas[0] if protegidas else None
-
-        def encosta(x, y, a):
-            ex, ey, ew, eh = a
-            return x < ex + ew and ex < x + larg and y < ey + eh and ey < y + alt
-
-        def cobre(r):
-            return any(encosta(r[0], r[1], a) for a in protegidas)
-
-        def abaixo_da_faixa(r):
-            x, y, lado, ponto = r
-            y = evitar[1] + evitar[3] + m
-            for a in sorted(protegidas[1:], key=lambda a: a[1]):    # e abaixo dos botões que vêm logo depois
-                if encosta(x, y, a):
-                    y = a[1] + a[3] + m
-            y = min(y, max(m, H - alt - m))
-            if lado in ('direita', 'esquerda'):
-                if ponto is not None and not (y + px(14) <= ponto <= y + alt - px(14)):
-                    ponto = None          # a seta já não apontaria para o lugar
-            else:
-                lado, ponto = 'dentro', None
-            return x, y, lado, ponto
-
-        if not _visivel(perto):
-            perto = getattr(app, 'painel', None)
-            if not _visivel(perto):
-                return max(m, W - larg - m), m, 'dentro', None
-        try:
-            wx = perto.winfo_rootx() - app.winfo_rootx()
-            wy = perto.winfo_rooty() - app.winfo_rooty()
-            ww, wh = perto.winfo_width(), perto.winfo_height()
-        except tk.TclError:
-            return max(m, W - larg - m), m, 'dentro', None
-        cx, cy = wx + ww // 2, wy + wh // 2
-
-        def lado_vertical():
-            x = min(max(m, cx - larg // 2), max(m, W - larg - m))
-            seta_x = min(max(x + px(18), cx), x + larg - px(18))
-            r = []
-            if wy + wh + g + alt <= H - m:
-                r.append((x, wy + wh + g, 'baixo', seta_x))
-            if wy - g - alt >= m:
-                r.append((x, wy - g - alt, 'cima', seta_x))
-            return r
-
-        def lado_horizontal():
-            y = min(max(m, cy - alt // 2), max(m, H - alt - m))
-            seta_y = min(max(y + px(14), cy), y + alt - px(14))
-            r = []
-            if wx + ww + g + larg <= W - m:
-                r.append((wx + ww + g, y, 'direita', seta_y))
-            if wx - g - larg >= m:
-                r.append((wx - g - larg, y, 'esquerda', seta_y))
-            return r
-
-        if acima:
-            # pedido para ficar logo ACIMA do lugar (ex.: o botão "Resetar tudo" / "Voltar missões"
-            # clicado), com a seta apontando para ele, mesmo encostando na faixa do mapa
-            for r in lado_vertical():
-                if r[2] == 'cima':
-                    return r
-
-        opcoes = []
-        if wh < px(160) or perto is getattr(app, 'menu_config', None):   # o menu ⚙: ao lado, sem tampar
-            na_faixa = getattr(perto, 'eh_chip', False)
-            for tentar in ((lado_vertical, lado_horizontal) if na_faixa else (lado_horizontal, lado_vertical)):
-                opcoes += tentar()
-        # lugar grande (ou sem espaço em volta): dentro dele, no alto à direita
-        x = min(max(m, wx + ww - larg - m), max(m, W - larg - m))
-        y = min(max(m, wy + m), max(m, H - alt - m))
-        opcoes.append((x, y, 'dentro', None))
-        def em_cima_do_lugar(r):
-            # o balão nunca tampa o que ele aponta (ex.: os botões "Resetar tudo / Voltar missões")
-            if r[2] == 'dentro' and wh >= px(160):
-                return False
-            x, y = r[0], r[1]
-            return x < wx + ww and wx < x + larg and y < wy + wh and wy < y + alt
-
-        for r in opcoes:
-            if not cobre(r) and not em_cima_do_lugar(r):
-                return r
-            if r[2] in ('direita', 'esquerda'):
-                # ao lado, mas descendo para logo abaixo da faixa (ex.: linha da lista de mapas:
-                # fica ao lado da lista, sem tampar a foto nem os outros mapas)
-                r2 = abaixo_da_faixa(r)
-                if not cobre(r2) and not em_cima_do_lugar(r2):
-                    return r2
-        # sem lugar livre: logo abaixo do lugar (mesmo que encoste na borda da janela)
-        if wh < px(160):
-            x = min(max(m, cx - larg // 2), max(m, W - larg - m))
-            y = min(wy + wh + g, max(m, H - alt - m))
-            r = (x, y, 'baixo', min(max(x + px(18), cx), x + larg - px(18)))
-            if not em_cima_do_lugar(r):
-                return r
-        return abaixo_da_faixa(opcoes[0])
-
-    def _areas_protegidas(self, perto):
-        """Lugares que o balão nunca cobre: a faixa do mapa (sempre a primeira da lista), os botões
-        "Resetar tudo / Voltar missões" e os botões principais, a não ser que ele aponte para eles."""
-        faixa = self._area_da_faixa(perto)
-        if faixa is None:
-            return []
-        app = self.app
-        areas = [faixa]
-        for nome in ('cartoes_modo', 'bt_reset', 'bt_voltar'):
-            w = getattr(app, nome, None)
-            if w is None or perto is w or not _visivel(w) or (perto is not None and _dentro_de(perto, w)):
-                continue
-            try:
-                areas.append((w.winfo_rootx() - app.winfo_rootx(), w.winfo_rooty() - app.winfo_rooty(),
-                              w.winfo_width(), w.winfo_height()))
-            except tk.TclError:
-                pass
-        return areas
-
-    def _area_da_faixa(self, perto):
-        """(x, y, largura, altura) da faixa do mapa, que o balão não pode cobrir."""
-        app = self.app
-        faixa = getattr(app, 'banner', None)
-        if not _visivel(faixa) or perto is faixa:
-            return None
-        try:
-            return (faixa.winfo_rootx() - app.winfo_rootx(), faixa.winfo_rooty() - app.winfo_rooty(),
-                    faixa.winfo_width(), faixa.winfo_height())
-        except tk.TclError:
-            return None
-
-    def _desenhar_seta(self, perto, x, y, larg_b, alt, lado, ponto, fundo, borda, invisivel=False):
-        """Triângulo pequeno entre o balão e o lugar (outra janelinha, encostada no balão)."""
-        s = px(self.SETA)
-        try:
-            fora = _cor_de_fundo(perto.master if perto is not None and perto.master is not None else self.app)
-        except tk.TclError:
-            fora = temas.cor('fundo')
-        vertical = lado in ('baixo', 'cima')
-        w, h = (s * 2, s + 1) if vertical else (s + 1, s * 2)
-        if lado == 'baixo':            # balão embaixo do lugar: seta aponta para cima
-            pts, base = (0, s + 1, s, 0, w, s + 1), (1, s, w - 1, s)
-            px_, py_ = ponto - s, y - s
-        elif lado == 'cima':           # balão em cima: seta aponta para baixo
-            pts, base = (0, 0, s, s, w, 0), (1, 0, w - 1, 0)
-            px_, py_ = ponto - s, y + alt + 1
-        elif lado == 'direita':        # balão à direita: seta aponta para a esquerda
-            pts, base = (s + 1, 0, 0, s, s + 1, h), (s, 1, s, h - 1)
-            px_, py_ = x - s, ponto - s
-        else:                          # balão à esquerda: seta aponta para a direita
-            pts, base = (0, 0, s, s, 0, h), (0, 1, 0, h - 1)
-            px_, py_ = x + larg_b + 1, ponto - s
-        try:
-            jan = tk.Toplevel(self.app)
-            jan.withdraw()
-            jan.overrideredirect(True)
-            jan.transient(self.app)
-            seta = tk.Canvas(jan, width=w, height=h, bg=fora, highlightthickness=0, bd=0)
-            seta.pack()
-            seta.create_polygon(*pts, fill=fundo, outline='')
-            seta.create_line(*pts, fill=borda)
-            seta.create_line(*base, fill=fundo)
-            if invisivel:
-                jan.attributes('-alpha', 0.0)
-            self._colocar(jan, px_, py_)
-            jan.deiconify()
-        except tk.TclError:
-            return
-        self.seta, self.seta_jan, self.seta_xy = seta, jan, (px_, py_)
-
-    def _brilho(self, vez, fundo, larg, alt):
-        """Faixa clara que atravessa o balão dourado uma vez (por baixo do texto)."""
-        cv = self.canvas
-        claro = temas._misturar(fundo, '#ffffff', 0.55 if temas.atual() == 'claro' else 0.12)
-        w = px(70)
-        faixa = cv.create_polygon(-w, 0, 0, 0, -w * 0.4, alt, -w * 1.4, alt, fill=claro, width=0)
-        cv.tag_lower(faixa)
-        passos = 40
-        dist = (larg + w * 2) / passos
-
-        def andar(i=0):
-            if vez != self._vez:
-                return
-            try:
-                if i >= passos:
-                    cv.delete(faixa)
-                    return
-                cv.move(faixa, dist, 0)
-            except tk.TclError:
-                return
-            self.app._root().after(1100 // passos, lambda: andar(i + 1))
-        self.app._root().after(120, andar)
+        self._tique = self.app.after(self.PASSO, lambda: self._contar(vez))
 
     def _contar(self, vez):
         if vez != self._vez or self.canvas is None:
             return
         agora = time.perf_counter()
-        passou = (agora - getattr(self, '_ultimo_tique', agora)) * 1000
+        passou = (agora - self._ultimo_tique) * 1000
         self._ultimo_tique = agora
         if not self.parado:
             self.restante -= min(passou, 200)
@@ -5981,15 +7333,19 @@ class Balao:
                 self.canvas.coords(self.barra, 0, y0, larg * self.restante / self.duracao, y1)
         except tk.TclError:
             return
-        self.app._root().after(self.PASSO, lambda: self._contar(vez))
+        self._tique = self.app.after(self.PASSO, lambda: self._contar(vez))
 
     def _terminar(self):
-        """Fim do balão (tempo acabou ou ✕): mostra o que estava esperando, se houver."""
-        self.fechar()
-        depois, self.depois = self.depois, None
-        if depois is not None:
-            perto = self.perto if _visivel(self.perto) else None
-            self.app._root().after(400, lambda: self.app.falar(depois, perto=perto))
+        """Fim do balão (tempo acabou ou ✕): some aos poucos e chama o próximo da fila."""
+        if temas.menos_animacoes() or self.canvas is None:
+            self.fechar()
+            self._proximo()
+        else:
+            self._esmaecer(self._vez, time.perf_counter(), False)
+
+    def _proximo(self):
+        if self.fila:
+            self.app._agendados.append(self.app.after(350, self.app.soltar_fila))
 
     def aberto(self):
         try:
@@ -5998,36 +7354,18 @@ class Balao:
             return False
 
     def fechar(self):
-        """Fecha na hora para o programa (aberto() já é False) e some esmaecendo na tela."""
+        """Remove o recado na hora e cancela o temporizador."""
         self._vez += 1
-        janelas = [j for j in (self.janela, self.seta_jan) if j is not None]
-        self.canvas = self.seta = self.janela = self.seta_jan = None
-        if not janelas:
-            return
-        if temas.menos_animacoes():
-            return _apagar(janelas)
-        try:
-            raiz = self.app._root()
-            inicio = time.perf_counter()
+        if self._tique is not None:
             try:
-                de = float(janelas[0].attributes('-alpha'))
-            except (tk.TclError, ValueError):
-                de = 1.0
-
-            def sumir():
-                f = min(1.0, (time.perf_counter() - inicio) * 1000 / self.SAIDA)
-                try:
-                    for j in janelas:
-                        j.attributes('-alpha', max(0.0, de * (1 - f) ** 1.6))
-                except tk.TclError:
-                    return _apagar(janelas)
-                if f < 1.0:
-                    raiz.after(QUADRO, sumir)
-                else:
-                    _apagar(janelas)
-            sumir()
-        except tk.TclError:
-            _apagar(janelas)
+                self.app.after_cancel(self._tique)
+            except tk.TclError:
+                pass
+            self._tique = None
+        janela, self.janela = self.janela, None
+        self.canvas = None
+        if janela is not None:
+            _apagar([janela])
 
 
 def _apagar(janelas):
@@ -6318,7 +7656,13 @@ def _centralizar(janela, pai):
             w, h = janela._tamanho_pedido
         else:
             w, h = janela.winfo_reqwidth(), janela.winfo_reqheight()
-        topo = pai.winfo_toplevel()
+        # sempre no meio da janela principal, e nunca maior que ela
+        topo = getattr(janela, 'app', None) or pai.winfo_toplevel()
+        if not topo.winfo_ismapped():
+            topo = pai.winfo_toplevel()
+        if topo.winfo_ismapped() and (w > topo.winfo_width() or h > topo.winfo_height()):
+            w, h = min(w, topo.winfo_width()), min(h, topo.winfo_height())
+            janela.geometry(f'{int(w)}x{int(h)}')
         bx, by = _bordas(topo)                 # a moldura desta janela é igual à da principal
         # centro VISUAL da janela de trás (barra de título + conteúdo)
         cx = topo.winfo_rootx() + topo.winfo_width() // 2
@@ -6326,7 +7670,8 @@ def _centralizar(janela, pai):
         # a janela nova (barra de título + conteúdo) fica com o meio nesse centro
         x = cx - w // 2 - bx
         y = cy - (h + by) // 2
-        area = _area_de_trabalho()
+        monitor = monitores.do_ponto(cx, cy)
+        area = monitor['area'] if monitor else None
         if area is not None:                   # nunca para fora da tela
             ax, ay, aw, ah = area
             x = min(max(x, ax), ax + aw - w - 2 * bx)
@@ -6365,113 +7710,691 @@ def desenhar_xicara(widget, fundo):
     return comp.guardar_imagem(widget, ('xicara', fundo, w, h), fazer)
 
 
-class JanelaSobre(Janela):
-    """ⓘ Sobre: versão, links, créditos, aviso de projeto de fã e as pastas do programa."""
+def placa_de_madeira(widget, w, h, galhadas=(), quente=False, tam=None):
+    """Imagem de uma placa de madeira com borda dourada; galhadas = centros (x) das galhadas."""
+    from PIL import Image, ImageDraw, ImageTk
+    e = 3
+    ouro, claro = ('#f0c75e', '#7a4d2b') if quente else ('#d4a843', '#6b4226')
+    im = Image.new('RGBA', (w * e, h * e))
+    madeira = Image.new('RGBA', im.size)
+    d = ImageDraw.Draw(madeira)
+    for y in range(h * e):                       # madeira: do claro (cima) para o escuro
+        d.line((0, y, w * e, y), fill=temas._misturar(claro, '#3d2413', y / (h * e)))
+    for k in range(7):                           # veios
+        y = (k + 0.5) * h * e / 7
+        d.line([(x, y + math.sin(x / (70 + 13 * k) + k) * 5) for x in range(0, w * e + 12, 12)],
+               fill='#4a2d18', width=2)
+    r, b = px(8) * e, max(1, px(2)) * e
+    molde = Image.new('L', im.size)
+    ImageDraw.Draw(molde).rounded_rectangle((0, 0, w * e - 1, h * e - 1), r, fill=255)
+    im.paste(madeira, (0, 0), molde)
+    d = ImageDraw.Draw(im)
+    d.rounded_rectangle((b // 2, b // 2, w * e - 1 - b // 2, h * e - 1 - b // 2), r, outline=ouro, width=b)
+    g, u = max(2, px(2)) * e, (tam or h) * e / 46
+    base = h * e / 2 + (tam or h) * e * 0.26
+    for x0 in galhadas:
+        cx = x0 * e
+        for s in (-1, 1):
+            haste = [(cx + s * x * u, base - y * u) for x, y in ((2, 0), (6, 8), (13, 13), (17, 21), (16, 28))]
+            pontas = [((6, 8), (4, 18)), ((13, 13), (9, 25)), ((17, 21), (22, 26))]
+            d.line(haste, fill=ouro, width=g, joint='curve')
+            for p, q in pontas:
+                d.line([(cx + s * p[0] * u, base - p[1] * u), (cx + s * q[0] * u, base - q[1] * u)], fill=ouro, width=g)
+        d.ellipse((cx - 4 * u, base - 3 * u, cx + 4 * u, base + 6 * u), fill=ouro)
+    return ImageTk.PhotoImage(im.resize((w, h), Image.LANCZOS), master=widget)
 
-    def __init__(self, app, parent=None):
+
+class PlacaTrofeu(tk.Canvas):
+    """Botão do Hall da fama: placa de madeira com borda dourada e galhada, como um troféu de parede."""
+
+    def __init__(self, pai, texto, comando, fundo=None):
+        self.texto, self.comando, self._foto = texto, comando, None
+        self.fonte = tkfont.Font(root=pai, font=temas.fonte(11, 'bold'))
+        alt = self.fonte.metrics('linespace') + px(24)
+        super().__init__(pai, width=self.fonte.measure(texto) + px(84), height=alt, bg=fundo or temas.cor('fundo'),
+                         highlightthickness=0, bd=0, cursor='hand2', takefocus=1)
+        self._quente = False
+        for ev, v in (('<Enter>', True), ('<Leave>', False), ('<FocusIn>', True), ('<FocusOut>', False)):
+            self.bind(ev, lambda e, v=v: self._aceso(v))
+        self.bind('<Configure>', lambda e: self._desenhar())
+        for ev in ('<Button-1>', '<Return>', '<space>'):
+            self.bind(ev, lambda e: self.invoke())
+
+    def invoke(self):
+        registro.clique(self.texto)
+        self.comando()
+
+    def _aceso(self, v):
+        self._quente = v
+        self._desenhar()
+
+    def _desenhar(self):
+        w, h = max(self.winfo_width(), 20), max(self.winfo_height(), 20)
+        self._foto = placa_de_madeira(self, w, h, (px(34),), self._quente)
+        self.delete('all')
+        self.create_image(0, 0, image=self._foto, anchor='nw')
+        self.create_text(px(64), h / 2, text=self.texto, anchor='w', font=self.fonte, fill='#fbe7b5')
+
+
+class JanelaSobre(Janela):
+    """Sobre: cinco abas (quem sou, o que faço, segurança e pastas, créditos e novidades)."""
+
+    ABAS = ('quem', 'faco', 'seguranca', 'creditos', 'novidades')
+
+    def __init__(self, app, parent=None, aba='quem'):
         if any(isinstance(w, JanelaSobre) for w in app.winfo_children()):
             return
-        super().__init__(app, t('bt_sobre'), parent=parent)
-        corpo = ttk.Frame(self, padding=(px(30), px(22), px(30), px(20)))
+        super().__init__(app, t('bt_sobre'), parent=parent, redimensionar=True)
+        self.larg = min(int(px(780) * temas.TEXTO), max(px(560), app.winfo_width() - px(40)))
+        alt = min(px(640), max(px(460), app.winfo_height() - px(40)))
+        self.geometry(f'{self.larg}x{alt}')
+        corpo = ttk.Frame(self, padding=(px(30), px(22), px(30), px(18)))
         corpo.pack(fill='both', expand=True)
         topo = ttk.Frame(corpo)
         topo.pack(fill='x')
-        self.logo = app._imagem_do_icone(px(44))
+        self.logo = app._imagem_do_icone(px(52))
         if self.logo is not None:
-            tk.Label(topo, image=self.logo, bg=temas.cor('fundo'), bd=0).pack(side='left', padx=(0, px(14)))
+            icones.Rotulo(topo, image=self.logo, bg=temas.cor('fundo'), bd=0).pack(side='left', padx=(0, px(16)))
         nomes = ttk.Frame(topo)
         nomes.pack(side='left', fill='x')
-        rotulo(nomes, t('cabecalho'), negrito=True, tamanho=14).pack(anchor='w')
-        rotulo(nomes, t('subtitulo'), 'fraco', 9, wraplength=px(340), justify='left').pack(anchor='w')
-        rotulo(nomes, t('sobre_versao', versao=VERSAO), 'fraco', 9).pack(anchor='w')
-        rotulo(corpo, t('sobre_desc'), 'texto', 10, wraplength=px(420), justify='left').pack(
-            anchor='w', pady=(px(14), px(8)))
-        links = ttk.Frame(corpo)
-        links.pack(anchor='w')
-        itens = []
-        if LINK_GITHUB:
-            itens += [('GitHub', lambda: abrir_link(LINK_GITHUB)),
-                      (t('sobre_reportar'), lambda: (self.destroy(), JanelaSugestao(app)))]
-        if LINK_YOUTUBE:
-            itens.append((t('link_youtube'), lambda: abrir_link(LINK_YOUTUBE)))
-        itens.append((t('pilula_apoiar'), lambda: (self.destroy(), JanelaApoio(app))))
-        for i, (texto, cmd) in enumerate(itens):
-            comp.Link(links, texto, cmd, forte=True, tamanho=9).pack(side='left', padx=(0 if i == 0 else px(14), 0))
-        for titulo, texto in ((t('sobre_creditos'), t('sobre_creditos_txt')), (t('sobre_aviso'), t('sobre_aviso_txt'))):
-            rotulo(corpo, titulo.upper(), 'fraco', 8, negrito=True).pack(anchor='w', pady=(px(14), px(2)))
-            rotulo(corpo, texto, 'fraco', 9, wraplength=px(420), justify='left').pack(anchor='w')
-        rotulo(corpo, t('sobre_pastas').upper(), 'fraco', 8, negrito=True).pack(anchor='w', pady=(px(14), px(4)))
-        pastas = ttk.Frame(corpo)
-        pastas.pack(anchor='w')
-        for i, (texto, cmd) in enumerate(((t('bt_pasta_backups'), app.abrir_pasta_backups),
-                                          (t('bt_pasta_config'), lambda: abrir_pasta(idiomas.pasta_config())),
-                                          (t('bt_pasta_logs'), app.abrir_logs))):
-            ttk.Button(pastas, text=texto, command=cmd).pack(side='left', padx=(0, px(8)))
-        ttk.Button(corpo, text=t('bt_fechar'), style='Primario.TButton', command=self.destroy).pack(
-            anchor='e', pady=(px(18), 0))
+        rotulo(nomes, t('cabecalho'), negrito=True, tamanho=16).pack(anchor='w')
+        rotulo(nomes, t('subtitulo'), 'fraco', wraplength=self.larg - px(150), justify='left').pack(anchor='w')
+        edicao = 'sobre_instalada' if atualizacao.copia_instalada() else (
+            'sobre_portatil' if getattr(sys, 'frozen', False) else 'sobre_previa')
+        self._cliques_versao = 0
+        numero = rotulo(nomes, t('sobre_versao', versao=VERSAO) + ' · ' + t(edicao), 'fraco', 9,
+                        cursor='hand2', takefocus=1)
+        numero.pack(anchor='w')
+        numero.bind('<Button-1>', self._clicar_versao)
+        numero.bind('<Return>', self._clicar_versao)
+        numero.bind('<space>', self._clicar_versao)
+        barra = ttk.Frame(corpo)
+        barra.pack(fill='x', pady=(px(16), px(8)))
+        self.botoes = {}
+        for i, nome in enumerate(self.ABAS):
+            barra.columnconfigure(i, weight=1)
+            b = icones.Botao(barra, text=t('sobre_aba_' + nome), command=lambda n=nome: self.abrir(n))
+            b.grid(row=0, column=i, sticky='ew', padx=(0 if i == 0 else px(4), 0))
+            self.botoes[nome] = b
+        icones.Botao(corpo, text=t('bt_fechar'), style='Primario.TButton', command=self.destroy).pack(
+            side='bottom', anchor='e', pady=(px(12), 0))
+        self.area = comp.AreaRolavel(corpo, largura=None, margem=px(4))
+        self.area.pack(fill='both', expand=True)
         self.bind('<Escape>', lambda e: self.destroy())
+        self.abrir(aba)
+        _centralizar(self, app)
+
+    def abrir(self, aba):
+        self.aba = aba
+        for nome, b in self.botoes.items():
+            b.configure(style='Primario.TButton' if nome == aba else 'TButton')
+        for w in self.area.dentro.winfo_children():
+            w.destroy()
+        pai = ttk.Frame(self.area.dentro, padding=(px(6), px(12)))
+        pai.pack(fill='both', expand=True)
+        getattr(self, '_' + aba)(pai)
+        self.area.canvas.yview_moveto(0)
+
+    @staticmethod
+    def _t(chave):
+        """Texto sério quando a zoeira está desligada."""
+        return t(chave if zoeira.ligada() else chave + '_serio')
+
+    def _texto(self, pai, texto, titulo=None):
+        if titulo:
+            rotulo(pai, titulo, 'destaque', 11, negrito=True).pack(anchor='w', pady=(px(8), px(2)))
+        r = rotulo(pai, texto, tamanho=10, wraplength=self.larg - px(110), justify='left')
+        r.pack(anchor='w', pady=(0, px(6)))
+        return r
+
+    def _links(self, pai, itens):
+        linha = ttk.Frame(pai)
+        linha.pack(anchor='w', pady=px(8))
+        for i, (texto, cmd) in enumerate(itens):
+            icones.Botao(linha, text=texto, command=cmd).grid(row=i // 3, column=i % 3, sticky='ew',
+                                                              padx=(0, px(8)), pady=px(3))
+
+    def _quem(self, pai):
+        self._texto(pai, self._t('sobre_quem'))
+        self._texto(pai, mensagem_fixa('O12'))
+        sair = self.destroy
+        itens = (('hall', None, lambda: (sair(), self.app.abrir_hall())),
+                 ('github', 'GitHub', lambda: abrir_link(LINK_GITHUB)),
+                 ('youtube', t('link_youtube'), lambda: abrir_link(LINK_YOUTUBE)),
+                 ('sugestao', t('link_sugestao'), lambda: (sair(), JanelaSugestao(self.app))),
+                 ('apoio', '☕ ' + t('sobre_bt_apoio'), lambda: (sair(), JanelaApoio(self.app))))
+        grade = ttk.Frame(pai)
+        grade.pack(fill='x', pady=(px(8), 0))
+        grade.columnconfigure(1, weight=1)
+        for i, (nome, texto, cmd) in enumerate(itens):
+            if nome == 'hall':
+                bt = self.placa_hall = PlacaTrofeu(grade, t('sobre_homenagens'), cmd)
+            else:
+                bt = icones.Botao(grade, text=texto, command=cmd)
+            bt.grid(row=i, column=0, sticky='ew', pady=px(4))
+            rotulo(grade, self._t('sobre_frase_' + nome), 'fraco', 10, wraplength=self.larg - px(360),
+                   justify='left').grid(row=i, column=1, sticky='w', padx=(px(16), 0))
+
+    def _faco(self, pai):
+        for i in (1, 2, 3, 4):
+            self._texto(pai, self._t(f'sobre_faco_{i}'), t(f'sobre_faco_{i}_titulo'))
+        self._texto(pai, t('sobre_plataformas'), t('sobre_faco_plataformas'))
+
+    def _seguranca(self, pai):
+        self._texto(pai, self._t('sobre_seguranca'))
+        self._texto(pai, t('sobre_privacidade'), t('sobre_privacidade_titulo'))
+        rotulo(pai, t('sobre_pastas'), 'destaque', 11, negrito=True).pack(anchor='w', pady=(px(8), 0))
+        app = self.app
+        self._links(pai, [('📁 ' + t('bt_pasta_backups'), app.abrir_pasta_backups),
+                          ('📁 ' + t('bt_pasta_config'), lambda: abrir_pasta(idiomas.pasta_config())),
+                          ('📄 ' + t('bt_pasta_logs'), app.abrir_logs)])
+
+    def _creditos(self, pai):
+        self._texto(pai, self._t('sobre_creditos_txt'))
+        self._texto(pai, t('sobre_fontes_txt'), t('sobre_fontes'))
+        self._texto(pai, t('sobre_aviso_txt'), t('sobre_aviso'))
+        self._texto(pai, t('sobre_licenca_txt'), t('sobre_licenca'))
+
+    def _novidades(self, pai):
+        self._texto(pai, t('sobre_novidades_txt'), t('sobre_versao', versao=VERSAO))
+
+    def _clicar_versao(self, _evento=None):
+        self._cliques_versao += 1
+        if self._cliques_versao != 3:
+            return
+        achado = self.app.zoeira.achar('R19')
+        if achado is None:
+            return
+        if achado.estilo != 'raro':
+            self.app.falar_na_janela(self, achado)
+            return
+        recado = ttk.Frame(self, padding=px(12))
+        recado.pack(fill='x', side='bottom')
+        rotulo(recado, t('achado_19_aviso'), 'destaque', 10, negrito=True,
+               wraplength=self.larg - px(60), justify='left').pack(anchor='w')
+        rotulo(recado, t('achado_dica_19'), wraplength=self.larg - px(60), justify='left').pack(anchor='w')
+        icones.Botao(recado, text=t('achado_19_botao'), style='Primario.TButton',
+                     command=lambda: (self.destroy(), self.app.abrir_hall('R19'))).pack(anchor='w', pady=(px(8), 0))
 
 
-def limpar_cache():
-    """Apaga o cache: nomes das missões lidos do jogo, pasta do jogo achada, última consulta de versão
-    nova e as pastas de save achadas sozinhas (são achadas de novo). Não mexe em saves, backups,
-    preferências, logs nem nas pastas escolhidas à mão."""
-    try:
-        os.remove(os.path.join(idiomas.pasta_config(), jogo.CACHE))
-    except OSError:
-        pass
-    cfg = idiomas.ler_config()
-    locais = cfg.get('locais_saves')
-    manuais = [l for l in locais if isinstance(l, dict) and l.get('origem') == 'manual'] \
-        if isinstance(locais, list) else []
-    idiomas.apagar_config('pasta_jogo', 'atualizacao_consultada_em', 'atualizacao_tag', 'atualizacao_link',
-                          *PRIMEIRA_VEZ)
-    idiomas.salvar_config(locais_saves=manuais)
+class JanelaSherpa(Janela):
+    """Recado do Sherpa: o programa é o mensageiro. Só fecha no X ou nos botões."""
+
+    def __init__(self, app, item):
+        super().__init__(app, t('recado_titulo'))
+        self.item = item
+        zo = zoeira.ligada()
+        corpo = ttk.Frame(self, padding=px(28))
+        corpo.pack(fill='both', expand=True)
+        abertura = t('recado_abre_%d' % random.choice((1, 2, 3))) if zo else t('recado_abre_serio')
+        rotulo(corpo, '💬 ' + abertura, negrito=True, tamanho=13, wraplength=px(500), justify='left').pack(anchor='w')
+        if zo:
+            rotulo(corpo, t('recado_disse'), 'fraco').pack(anchor='w', pady=(px(10), 0))
+        c = temas.CORES[temas.atual()]
+        caixa = tk.Frame(corpo, bg=c['sup'], highlightbackground=c['destaque'], highlightthickness=1)
+        caixa.pack(fill='x', pady=px(12))
+        campo = tk.Text(caixa, wrap='word', width=58, height=min(14, 3 + len(item.texto()) // 60 + item.texto().count('\n')),
+                        bg=c['sup'], fg=c['texto'], bd=0, font=temas.fonte(11), padx=px(14), pady=px(12),
+                        highlightthickness=0, cursor='arrow')
+        campo.insert('1.0', item.texto())
+        campo.configure(state='disabled')
+        campo.pack(fill='both', expand=True)
+        if zo:
+            rotulo(corpo, t('recado_responder_frase'), 'fraco').pack(anchor='w')
+        bts = ttk.Frame(corpo)
+        bts.pack(fill='x', pady=(px(14), 0))
+        icones.Botao(bts, text=t('bt_fechar'), command=self.destroy).pack(side='right')
+        icones.Botao(bts, text=t('recado_responder'), style='Primario.TButton', command=self.responder).pack(
+            side='right', padx=px(10))
+        _centralizar(self, app)
+
+    def responder(self):
+        app, item = self.app, self.item
+        self.destroy()
+        JanelaSugestao(app, tipo='outro', resposta=item.id)
+
+
+def limpar_cache(opcoes=None):
+    """Limpa as categorias selecionadas preservando saves, backups e pastas manuais."""
+    if opcoes is None:
+        opcoes = {'jogo', 'saves', 'versao', 'inicio'}
+    if 'jogo' in opcoes:
+        try:
+            os.remove(os.path.join(idiomas.pasta_config(), jogo.CACHE))
+        except FileNotFoundError:
+            pass
+        idiomas.apagar_config('pasta_jogo')
+    if 'saves' in opcoes:
+        locais = idiomas.ler_config().get('locais_saves')
+        manuais = [l for l in locais if isinstance(l, dict) and l.get('origem') == 'manual'] \
+            if isinstance(locais, list) else []
+        idiomas.salvar_config(locais_saves=manuais)
+    if 'versao' in opcoes:
+        idiomas.apagar_config('atualizacao_consultada_em', 'atualizacao_tag', 'atualizacao_link')
+    if 'inicio' in opcoes:
+        idiomas.apagar_config(*PRIMEIRA_VEZ)
+    if 'raros' in opcoes:
+        idiomas.apagar_config('achados_raros')
 
 
 # O que faz o programa achar que é a primeira vez (apagado pelo Limpar cache): tutoriais vistos,
 # backup de todos oferecido, contadores de aberturas/fechamentos e o baralho de mensagens.
 # A coleção de achados raros, a zoeira ligada/desligada e o rascunho da sugestão ficam.
-PRIMEIRA_VEZ = ('aberturas', 'backup_todos_oferecido', 'baralhos', 'canal_vezes', 'fechamentos',
-                'ultima_abertura', 'ultima_versao', 'atualizacao_ignorada', 'aviso_visto', 'intro_vista',
-                'visto_intro_1_0', 'visto_modos_1_0', 'visto_desfazer_1_0')
+PRIMEIRA_VEZ = ('aberturas', 'aberturas_recentes', 'canal_pendente', 'backup_todos_oferecido', 'baralhos', 'canal_vezes', 'fechamentos',
+                'ultima_abertura', 'ultima_versao', 'atualizacao_ignorada', 'recados_ditos', 'aviso_visto', 'intro_vista',
+                'visto_intro_1_0', 'visto_modos_1_0', 'visto_desfazer_1_0',
+                'visto_intro_1_1', 'visto_modos_1_1', 'visto_desfazer_1_1')
+
+
+class BotaoSegurar(tk.Canvas):
+    """Botão que só vale depois de segurado por SEGUNDOS (mouse, Enter ou espaço)."""
+
+    SEGUNDOS = 3.0
+
+    def __init__(self, pai, texto, ao_completar):
+        c = temas.CORES[temas.atual()]
+        self.c, self.texto, self.ao_completar = c, texto, ao_completar
+        fonte = tkfont.Font(root=pai, font=temas.fonte(10, 'bold'))
+        super().__init__(pai, width=fonte.measure(texto) + px(44), height=fonte.metrics('linespace') + px(18),
+                         bg=c['sup2'], highlightthickness=2, highlightbackground=c['borda'],
+                         highlightcolor=c['destaque'], cursor='hand2', takefocus=1, bd=0)
+        self.ativo, self.inicio, self._soltura = True, None, None
+        self.bind('<Configure>', lambda e: self._desenhar())
+        self.bind('<ButtonPress-1>', lambda e: (self.focus_set(), self.apertar()))
+        self.bind('<ButtonRelease-1>', lambda e: self.soltar())
+        self.bind('<Leave>', lambda e: self.soltar())
+        for tecla in ('space', 'Return'):
+            self.bind(f'<KeyPress-{tecla}>', lambda e: self.apertar())
+            # segurar a tecla repete soltar+apertar: só vale como solta se não apertar de novo logo
+            self.bind(f'<KeyRelease-{tecla}>', lambda e: self._soltar_depois())
+
+    def definir(self, ativo):
+        self.ativo = ativo
+        if not ativo:
+            self.inicio = None
+        self.configure(cursor='hand2' if ativo else 'arrow')
+        self._desenhar()
+
+    def apertar(self):
+        if self._soltura is not None:
+            self.after_cancel(self._soltura)
+            self._soltura = None
+        if self.ativo and self.inicio is None:
+            self.inicio = time.perf_counter()
+            self._andar()
+
+    def soltar(self):
+        self._soltura = None
+        if self.inicio is not None:
+            self.inicio = None
+            self._desenhar()
+
+    def _soltar_depois(self):
+        self._soltura = self.after(90, self.soltar)
+
+    def _andar(self):
+        try:
+            if self.inicio is None or not self.winfo_exists():
+                return
+            feito = (time.perf_counter() - self.inicio) / self.SEGUNDOS
+            self._desenhar(min(1.0, feito))
+            if feito >= 1:
+                self.inicio = None
+                self.ao_completar()
+                return
+            self._root().after(30, self._andar)
+        except tk.TclError:
+            pass
+
+    def _desenhar(self, feito=0.0):
+        c = self.c
+        w, h = max(2, self.winfo_width()), max(2, self.winfo_height())
+        self.delete('all')
+        self.configure(bg=c['erro'] if self.ativo else c['sup2'])
+        if feito:
+            self.create_rectangle(0, 0, int(w * feito), h, fill=c['destaque'], outline='')
+        cor = ('#ffffff' if temas.atual() == 'claro' else '#1a1208') if self.ativo else c['fraquinho']
+        self.create_text(w // 2, h // 2, text=self.texto, fill=cor, font=temas.fonte(10, 'bold'))
+
+
+class JanelaEmergencia(Janela):
+    """Botão de Emergência: devolve o save inteiro como estava no primeiro uso ou numa atualização."""
+
+    def __init__(self, app, parent=None):
+        super().__init__(app, t('emerg_titulo'), parent=parent, redimensionar=True)
+        c = temas.CORES[temas.atual()]
+        larg = min(int(px(1120) * temas.TEXTO), max(px(640), app.winfo_width() - px(30)))
+        alt = min(px(760), max(px(480), app.winfo_height() - px(40)))
+        self.geometry(f'{larg}x{alt}')
+        self.antes = None             # (save, cópia de antes) da restauração feita aqui
+        corpo = ttk.Frame(self, padding=(px(22), px(18), px(22), px(16)))
+        corpo.pack(fill='both', expand=True)
+        rotulo(corpo, '🛟 ' + t('emerg_titulo'), negrito=True, tamanho=15).pack(anchor='w')
+        rotulo(corpo, t('emerg_sub'), 'fraco', wraplength=larg - px(50), justify='left').pack(
+            anchor='w', pady=(px(4), px(10)))
+        baixo = ttk.Frame(corpo)
+        baixo.pack(side='bottom', fill='x')
+        bts = ttk.Frame(baixo)
+        bts.pack(side='bottom', fill='x', pady=(px(12), 0))
+        self.bt_segurar = BotaoSegurar(bts, t('emerg_segurar'), self.restaurar)
+        self.bt_segurar.pack(side='right')
+        icones.Botao(bts, text=t('bt_fechar'), command=self.destroy).pack(side='right', padx=px(10))
+        self.bt_abrir = icones.Botao(bts, text='📁 ' + t('abrir_backup_selecionado'), command=self._abrir_pasta)
+        self.bt_abrir.pack(side='left')
+        self.ciente = tk.BooleanVar(value=False)
+        self.caixa_ciente = ttk.Checkbutton(baixo, text=t('emerg_ciente'), variable=self.ciente,
+                                            command=self._atualizar)
+        self.caixa_ciente.pack(side='bottom', anchor='w', pady=(px(10), 0))
+        self.quadro = tk.Frame(baixo, bg=c['aviso_suave'], highlightbackground=c['aviso_borda'], highlightthickness=1)
+        self.quadro.pack(side='bottom', fill='x', pady=(px(10), 0))
+        self.volta = rotulo(self.quadro, '', fundo=c['aviso_suave'], wraplength=larg - px(80), justify='left')
+        self.volta.pack(anchor='w', padx=px(12), pady=px(9))
+        self.desfazer = ttk.Frame(baixo)
+        rotulo(self.desfazer, t('emerg_nao_funcionou'), negrito=True).pack(side='left')
+        self.bt_desfazer = icones.Botao(self.desfazer, text='↩ ' + t('emerg_voltar_como_estava'),
+                                        style='Voltar.TButton', command=self.voltar_como_estava)
+        self.bt_desfazer.pack(side='left', padx=px(12))
+        meio = ttk.Frame(corpo)
+        meio.pack(fill='both', expand=True)
+        colunas = (('data', 150, 'center'), ('origem', 190, 'w'), ('save', 130, 'w'), ('plataforma', 110, 'center'),
+                   ('versao', 80, 'center'), ('nivel', 60, 'center'), ('dinheiro', 110, 'e'), ('tamanho', 90, 'e'))
+        self.lista = ttk.Treeview(meio, columns=[n for n, _, _ in colunas], show='headings', selectmode='browse',
+                                  height=3)
+        for nome, tam, lado in colunas:
+            self.lista.heading(nome, text=t('emerg_col_' + nome))
+            self.lista.column(nome, width=int(px(tam) * (temas.TEXTO + 1) / 2 if nome != 'origem' else px(tam)),
+                              minwidth=px(50), anchor=lado, stretch=nome == 'origem')
+        self.lista.tag_configure('protegida', foreground=c['destaque'], font=temas.fonte(10, 'bold'))
+        barra = ttk.Scrollbar(meio, orient='vertical', command=self.lista.yview)
+        self.lista.configure(yscrollcommand=barra.set)
+        barra.pack(side='right', fill='y')
+        self.lista.pack(side='left', fill='both', expand=True)
+        self.lista.bind('<<TreeviewSelect>>', lambda e: self._trocou())
+        self.bind('<Escape>', lambda e: self.destroy())
+        self.recarregar()
+        _centralizar(self, app)
+
+    def recarregar(self):
+        self.copias = emergencia.listar_tudo(self.app.raiz)
+        self.lista.delete(*self.lista.get_children())
+        for i, b in enumerate(self.copias):
+            origem = t('emerg_origem_' + b.motivo) if b.motivo in ('primeira', 'atualizacao', 'renovacao') else b.motivo
+            self.lista.insert('', 'end', iid=str(i), tags=('protegida',) if b.protegido else (), values=(
+                idiomas.data_hora(b.quando), (t('emerg_protegida') + ' · ' if b.protegido else '') + origem, id_curto(b.save_id),
+                nome_plataforma(b.plataforma), b.versao, b.nivel if b.nivel is not None else '—',
+                numero(b.dinheiro) if b.dinheiro is not None else '—', idiomas.tamanho(b.tamanho)))
+        if self.copias:
+            atual = self.app.save_atual
+            meu = next((i for i, b in enumerate(self.copias) if atual is not None
+                        and core.normalizar_alvo(b.pasta_do_save) == core.normalizar_alvo(atual.pasta)), 0)
+            self.lista.selection_set(str(meu))
+            self.lista.see(str(meu))
+        self._atualizar()
+
+    def escolhida(self):
+        sel = self.lista.selection()
+        return self.copias[int(sel[0])] if sel else None
+
+    def _trocou(self):
+        self.ciente.set(False)          # a confirmação vale só para a cópia que estava escolhida
+        self._atualizar()
+
+    def _atualizar(self):
+        b = self.escolhida()
+        if b is None:
+            self.volta.config(text=t('emerg_vazio'))
+        else:
+            self.volta.config(text=t(
+                'emerg_volta', save=f'{nome_plataforma(b.plataforma)} {id_curto(b.save_id)}',
+                quando=idiomas.data_hora(b.quando), nivel=b.nivel if b.nivel is not None else '—',
+                dinheiro=numero(b.dinheiro) if b.dinheiro is not None else '—'))
+        self.caixa_ciente.state(['!disabled'] if b else ['disabled'])
+        self.bt_abrir.state(['!disabled'] if b else ['disabled'])
+        self.bt_segurar.definir(bool(b) and self.ciente.get())
+
+    def _abrir_pasta(self):
+        b = self.escolhida()
+        if b:
+            self.app.abrir_pasta_no_explorador(b.pasta, 'pasta_tipo_backups', self)
+
+    def restaurar(self):
+        b = self.escolhida()
+        if b is None or not self.ciente.get():
+            return
+        save = b.save()
+        if not self.app._pode_alterar(parent=self, save=save):
+            return
+        self.config(cursor='watch')
+        self.update_idletasks()
+        try:
+            antes = emergencia.restaurar(b, self.app.raiz)
+        except (OSError, core.ErroSave) as e:
+            self.app.mostrar_erro(e, t('emerg_titulo'), prefixo='nao_foi_possivel_restaurar', parent=self)
+            return
+        finally:
+            self.config(cursor='')
+        self._depois(antes)
+        self.antes = (save, antes) if antes is not None else None
+        if self.antes:
+            self.desfazer.pack(side='bottom', fill='x', pady=(px(10), 0))
+        self.app.falar(zoeira.Fala('', t('emerg_pronto'), 'dica'), janela=self)
+
+    def _depois(self, resultado):
+        self.ciente.set(False)
+        self.app.mexeu_nesta_abertura = True
+        self.app.recarregar()
+        self.app._agendados.append(self.app.after_idle(self.app.atualizar_saves))
+        self.app.avisar_resultado(resultado)
+        self.recarregar()
+
+    def voltar_como_estava(self):
+        """Devolve o save que estava em uso antes da restauração feita nesta janela."""
+        if not self.antes:
+            return
+        save, antes = self.antes
+        if not self.app._pode_alterar(parent=self, save=save) or not messagebox.askyesno(
+                TITULO, t('emerg_confirma_volta', quando=idiomas.data_hora(antes.quando)), icon='warning', parent=self):
+            return
+        try:
+            resultado = core.restaurar_save_completo(save, antes, self.app.raiz)
+        except (OSError, core.ErroSave) as e:
+            self.app.mostrar_erro(e, t('emerg_titulo'), prefixo='nao_foi_possivel_restaurar', parent=self)
+            return
+        self.antes = None
+        self.desfazer.pack_forget()
+        self._depois(resultado)
+        self.app.falar(zoeira.Fala('', t('emerg_voltou'), 'dica'), janela=self)
+
+
+class JanelaMicrosoft(Janela):
+    """Antes da primeira mudança num save da Microsoft Store."""
+
+    def __init__(self, app, parent=None):
+        super().__init__(app, t('ms_titulo'), parent=parent)
+        self.aceito = False
+        corpo = ttk.Frame(self, padding=px(26))
+        corpo.pack(fill='both', expand=True)
+        rotulo(corpo, '⚠ ' + t('ms_titulo'), 'aviso', 14, negrito=True).pack(anchor='w')
+        rotulo(corpo, t('ms_texto'), wraplength=px(440), justify='left').pack(anchor='w', pady=px(14))
+        bts = ttk.Frame(corpo)
+        bts.pack(fill='x')
+        self.bt_sim = icones.Botao(bts, text=t('ms_sim'), style='Primario.TButton', command=self.aceitar)
+        self.bt_sim.pack(side='right')
+        icones.Botao(bts, text=t('ms_nao'), command=self.destroy).pack(side='right', padx=px(10))
+        self.bind('<Escape>', lambda e: self.destroy())
+        _centralizar(self, parent or app)
+
+    def aceitar(self):
+        self.aceito = True
+        self.destroy()
+
+
+CACHE_OPCOES = ('jogo', 'saves', 'versao', 'inicio', 'raros')
+
+
+def para_a_lixeira(caminhos):
+    """Manda pastas e arquivos para a Lixeira do Windows. Levanta OSError se não deu."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Pedido(ctypes.Structure):
+        _fields_ = [('hwnd', wintypes.HWND), ('wFunc', wintypes.UINT), ('pFrom', wintypes.LPCWSTR),
+                    ('pTo', wintypes.LPCWSTR), ('fFlags', ctypes.c_ushort), ('abortado', wintypes.BOOL),
+                    ('mapa', ctypes.c_void_p), ('titulo', wintypes.LPCWSTR)]
+    caminhos = [os.path.abspath(p) for p in caminhos if os.path.lexists(p)]
+    if not caminhos:
+        return
+    lista = ctypes.create_unicode_buffer('\0'.join(caminhos) + '\0\0')
+    # FO_DELETE com: ir para a Lixeira, sem perguntar, sem janela de erro, e avisar se fosse apagar de vez
+    p = Pedido(None, 3, ctypes.cast(lista, wintypes.LPCWSTR), None, 0x40 | 0x10 | 0x400 | 0x4, False, None, None)
+    codigo = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(p))
+    if codigo or p.abortado or any(os.path.lexists(c) for c in caminhos):
+        raise OSError(codigo, t('cache_lixeira_falhou'))
+
+
+def apagar_backups_e_historico(raiz):
+    """Backups comuns e histórico de todos os saves vão para a Lixeira. As cópias do Botão de Emergência e
+    os saves não são tocados."""
+    if core.listar_operacoes(raiz):
+        raise core.ErroSave(t('interrupcao_bloqueio'))
+    alvos = []
+    for atual, pastas, arquivos in os.walk(raiz):
+        for nome in list(pastas):
+            if nome in (core.BACKUPS_MISSOES, core.BACKUPS_SAVE, 'Backups_SAVE', 'Backups'):
+                alvos.append(os.path.join(atual, nome))
+                pastas.remove(nome)
+            elif nome == emergencia.PASTA:
+                pastas.remove(nome)
+        if 'historico.json' in arquivos:
+            alvos.append(os.path.join(atual, 'historico.json'))
+        if os.path.relpath(atual, raiz).count(os.sep) >= 2:
+            pastas.clear()
+    para_a_lixeira(alvos)
+    return len(alvos)
+
+
+def redefinir_ao_padrao():
+    """Tudo volta ao jeito de fábrica. Ficam as pastas escolhidas à mão e a coleção de achados."""
+    limpar_cache({'jogo', 'saves', 'versao', 'inicio'})
+    ficam = {'locais_saves', 'achados_raros', 'sugestao_rascunho', 'microsoft_avisado'}
+    idiomas.apagar_config(*(k for k in idiomas.ler_config() if k not in ficam))
 
 
 class JanelaLimparCache(Janela):
-    """⚙ > Limpar cache: explica o que é apagado (e o que não é) antes de limpar."""
+    """Limpar cache: rápida, escolhida ou redefinir ao padrão. O texto muda conforme a escolha."""
+
+    MODOS = ('rapida', 'escolhida', 'padrao')
 
     def __init__(self, app):
         super().__init__(app, t('cache_titulo'))
+        larg = px(560)
         corpo = ttk.Frame(self, padding=(px(28), px(22), px(28), px(20)))
         corpo.pack(fill='both', expand=True)
-        rotulo(corpo, '🧹  ' + t('cache_titulo').upper(), negrito=True, tamanho=13).pack(anchor='w')
-        rotulo(corpo, t('cache_intro'), 'fraco', 10, wraplength=px(460), justify='left').pack(
-            anchor='w', pady=(px(6), px(10)))
-        for titulo, chave, icone, simbolo in ((t('cache_apaga'), 'cache_apaga_txt', 'espera', '–'),
-                                              (t('cache_nao_apaga'), 'cache_nao_apaga_txt', 'feito', '!')):
-            rotulo(corpo, titulo.upper(), 'fraco', 8, negrito=True).pack(anchor='w', pady=(px(8), px(4)))
-            for linha in t(chave).split('\n'):
-                _linha_com_icone(corpo, icone, linha, simbolo=simbolo)
-        rotulo(corpo, t('cache_quando'), 'fraquinho', 9, wraplength=px(460), justify='left').pack(
-            anchor='w', pady=(px(10), 0))
-        if app.reiniciar_ao_limpar_cache:
-            rotulo(corpo, t('cache_reinicia'), 'fraco', 9, negrito=True, wraplength=px(460), justify='left').pack(
-                anchor='w', pady=(px(6), 0))
-        bts = ttk.Frame(corpo)
-        bts.pack(fill='x', pady=(px(18), 0))
-        self.bt_limpar = ttk.Button(bts, text=t('cache_bt_limpar'), style='Primario.TButton', command=self.limpar)
+        rotulo(corpo, t('cache_titulo'), negrito=True, tamanho=15).pack(anchor='w')
+        rotulo(corpo, t('cache_intro'), 'fraco', wraplength=larg, justify='left').pack(
+            anchor='w', pady=(px(6), px(12)))
+        self.modo = tk.StringVar(value='rapida')
+        for modo in self.MODOS:
+            ttk.Radiobutton(corpo, text=t('cache_modo_' + modo), value=modo, variable=self.modo,
+                            command=self._atualizar).pack(anchor='w', pady=px(2))
+        self.lista = ttk.Frame(corpo)
+        self.opcoes = {}
+        for chave in CACHE_OPCOES:
+            opcao = tk.BooleanVar(value=chave != 'raros')
+            self.opcoes[chave] = opcao
+            ttk.Checkbutton(self.lista, text=t(f'cache_{chave}_opcao'), variable=opcao,
+                            command=self._atualizar).pack(anchor='w', padx=(px(24), 0), pady=px(2))
+        c = temas.CORES[temas.atual()]
+        self.quadro = tk.Frame(corpo, bg=c['sup'], highlightbackground=c['borda'], highlightthickness=1)
+        self.quadro.pack(fill='x', pady=(px(12), px(8)))
+        self.apaga = rotulo(self.quadro, '', fundo=c['sup'], wraplength=larg - px(30), justify='left')
+        self.apaga.pack(anchor='w', padx=px(14), pady=(px(10), px(6)))
+        self.fica = rotulo(self.quadro, '', 'destaque', fundo=c['sup'], wraplength=larg - px(30), justify='left')
+        self.fica.pack(anchor='w', padx=px(14), pady=(0, px(10)))
+        # caixinha separada: backups e histórico (com a palavra digitada)
+        self.backups = tk.BooleanVar(value=False)
+        ttk.Checkbutton(corpo, text=t('cache_backups_opcao'), variable=self.backups, command=self._atualizar).pack(
+            anchor='w', pady=(px(4), 0))
+        self.perigo = tk.Frame(corpo, bg=c['aviso_suave'], highlightbackground=c['aviso_borda'], highlightthickness=1)
+        rotulo(self.perigo, t('cache_backups_aviso', palavra=t('cache_palavra')), fundo=c['aviso_suave'],
+               wraplength=larg - px(30), justify='left').pack(anchor='w', padx=px(14), pady=(px(9), px(6)))
+        self.palavra = tk.StringVar()
+        self.campo = ttk.Entry(self.perigo, textvariable=self.palavra, width=20)
+        self.campo.pack(anchor='w', padx=px(14), pady=(0, px(10)))
+        self.palavra.trace_add('write', lambda *a: self._atualizar())
+        self.bts = ttk.Frame(corpo)
+        self.bts.pack(fill='x', pady=(px(16), 0))
+        self.bt_limpar = icones.Botao(self.bts, text=t('cache_bt_limpar'), style='Primario.TButton',
+                                      command=self.limpar)
         self.bt_limpar.pack(side='right')
-        ttk.Button(bts, text=t('bt_cancelar'), command=self.destroy).pack(side='right', padx=(0, px(10)))
+        icones.Botao(self.bts, text=t('bt_cancelar'), command=self.destroy).pack(side='right', padx=(0, px(10)))
         self.bind('<Escape>', lambda e: self.destroy())
+        self._atualizar()
         _centralizar(self, app)
 
+    def escolhas(self):
+        modo = self.modo.get()
+        if modo == 'rapida':
+            return {'jogo', 'saves', 'versao'}
+        if modo == 'padrao':
+            return {'jogo', 'saves', 'versao', 'inicio'}
+        return {k for k, v in self.opcoes.items() if v.get()}
+
+    def _atualizar(self):
+        modo = self.modo.get()
+        if modo == 'escolhida':
+            self.lista.pack(fill='x', before=self.quadro)
+        else:
+            self.lista.pack_forget()
+        linhas = [t(f'cache_{k}_opcao') for k in CACHE_OPCOES if k in self.escolhas()]
+        if modo == 'padrao':
+            linhas.append(t('cache_padrao_extra'))
+        if self.backups.get():
+            linhas.append(t('cache_backups_linha'))
+            self.perigo.pack(fill='x', pady=(px(6), 0), before=self.bts)
+        else:
+            self.perigo.pack_forget()
+        self.apaga.config(text=t('cache_apaga') + '\n' + ('\n'.join('• ' + x for x in linhas) or '• —'))
+        fica = [t('cache_fica_saves'), t('cache_fica_emergencia')]
+        if not self.backups.get():
+            fica.append(t('cache_fica_backups'))
+        if 'raros' not in self.escolhas():
+            fica.append(t('cache_fica_raros'))
+        if modo != 'padrao':
+            fica.append(t('cache_fica_preferencias'))
+        fica.append(t('cache_fica_pastas'))
+        self.fica.config(text=t('cache_nao_apaga') + '\n' + '\n'.join('• ' + x for x in fica))
+        self.bt_limpar.configure(text=t('cache_bt_padrao' if modo == 'padrao' else 'cache_bt_limpar'))
+        digitou = self.palavra.get().strip().casefold() == t('cache_palavra').casefold()
+        pode = (bool(self.escolhas()) or self.backups.get()) and (digitou or not self.backups.get())
+        self.bt_limpar.state(['!disabled'] if pode else ['disabled'])
+        if self._posicionada and self.winfo_ismapped():
+            self.update_idletasks()
+            _centralizar(self, self.app)
+
     def limpar(self):
-        app = self.app
-        self.destroy()
-        if app.reiniciar_ao_limpar_cache:
-            app.limpar_cache_e_reiniciar()
+        opcoes, modo, backups = self.escolhas(), self.modo.get(), self.backups.get()
+        if (not opcoes and not backups) or (
+                backups and self.palavra.get().strip().casefold() != t('cache_palavra').casefold()):
             return
-        app.limpar_cache()
+        pergunta = 'cache_confirma_' + modo
+        texto = t(pergunta) + ('\n\n' + t('cache_confirma_backups') if backups else '')
+        if not messagebox.askyesno(TITULO, texto, icon='warning', parent=self):
+            return
+        app = self.app
+        try:
+            if backups:
+                apagar_backups_e_historico(app.raiz)
+            if modo == 'padrao':
+                redefinir_ao_padrao()
+            self.destroy()
+            if app.reiniciar_ao_limpar_cache:
+                app.limpar_cache_e_reiniciar(opcoes)
+                return
+            app.limpar_cache(opcoes)
+        except (OSError, core.ErroSave) as erro:
+            app.mostrar_erro(erro, t('cache_titulo'))
+            return
         messagebox.showinfo(TITULO, t('cache_pronto'), parent=app)
 
 
@@ -6491,12 +8414,12 @@ class JanelaHistorico(Janela):
         corpo.pack(fill='both', expand=True)
         rotulo(corpo, t('hist_titulo').upper(), negrito=True, tamanho=13).pack(anchor='w')
         rotulo(corpo, app.zoeira.texto('K08') or '', 'fraco', 9).pack(anchor='w')
-        plat = save.plataforma if save.plataforma in ('Steam', 'Epic') else t('plat_outra')
+        plat = save.plataforma if save.plataforma in PLATAFORMAS[:-1] else t('plat_outra')
         rotulo(corpo, f"{plat}  ·  {t('cartao_conta', id=id_curto(save.id))}", 'fraco', 9).pack(
             anchor='w', pady=(px(2), px(10)))
         rodape = ttk.Frame(corpo)
         rodape.pack(side='bottom', fill='x', pady=(px(12), 0))
-        ttk.Button(rodape, text=t('bt_fechar'), style='Primario.TButton', command=self.destroy).pack(side='right')
+        icones.Botao(rodape, text=t('bt_fechar'), style='Primario.TButton', command=self.destroy).pack(side='right')
         if self.dos_backups:
             rotulo(rodape, t('hist_dos_backups'), 'fraquinho', 8, wraplength=px(400), justify='left').pack(
                 side='left', fill='x')
@@ -6538,14 +8461,16 @@ def abrir_pasta(pasta):
         pass
 
 
-# Hall da fama (♥ do rodapé): nome, mensagem (código em mensagens.py) e canal do YouTube
-HALL = (('Senhora Valente', 'O03', 'https://www.youtube.com/@SenhoraValente'),
-        ('Fagasoma', 'O04', ''),
-        ('Zanella', 'O05', ''),
-        ('FalaQuenga', 'O06', ''),
-        ('Solo Sentado', 'O07', 'https://www.youtube.com/@SoloSentado'),
-        ('Tilim', 'O08', 'https://www.youtube.com/@tilim061'))
-HALL_CANAL = (('Criskse', 'O09', 'https://www.youtube.com/@CrisKSE'),)
+# Hall da fama (♥ do rodapé): nome, mensagem (código em mensagens.py), canal e os achados da pessoa
+HALL_REFERENCIA = ('CrisKSE', 'O09', 'https://www.youtube.com/@CrisKSE', ('R17', 'R18'))
+HALL_CRIADOR = ('Sheeerpha', 'O12', LINK_YOUTUBE, ('R19',))
+HALL = (('Senhora Valente', 'O03', 'https://www.youtube.com/@SenhoraValente', ('R01', 'R10', 'R13', 'R14')),
+        ('Fagasoma', 'O04', '', ('R08', 'R11')),
+        ('Zanella', 'O05', '', ('R02', 'R09', 'R15', 'R16')),
+        ('FalaQuenga', 'O06', '', ('R03',)),
+        ('Solo Sentado', 'O07', 'https://www.youtube.com/@SoloSentado', ('R04',)),
+        ('Tilim', 'O08', 'https://www.youtube.com/@tilim061', ('R06', 'R07')),
+        ('Esquadrão', 'O13', '', ('R12',)))
 
 
 def mensagem_fixa(codigo, **campos):
@@ -6573,7 +8498,7 @@ class JanelaAtualizacao(Janela):
 
     def __init__(self, app, novidade):
         super().__init__(app, t('atu_titulo'))
-        self.novidade = novidade
+        self.novidade = novidade._replace(link=atualizacao.link_seguro(novidade.link))
         self.trabalho = None
         self.protocol('WM_DELETE_WINDOW', self.manter)
         self.corpo = ttk.Frame(self, padding=(px(26), px(22), px(26), px(18)))
@@ -6604,16 +8529,18 @@ class JanelaAtualizacao(Janela):
         rotulo(corpo, app.zoeira.texto('M02'), 'fraco', 10, wraplength=px(500), justify='left').pack(
             anchor='w', pady=(px(12), px(2)))
         self.sozinho = atualizacao.pode_atualizar_sozinho(nova)
-        rotulo(corpo, t('atu_seguro') if self.sozinho else t('atu_manual'), 'fraquinho', 9,
+        rotulo(corpo, t('atu_seguro') if self.sozinho else t(
+            'atu_manual_instalada' if atualizacao.copia_instalada() else 'atu_manual'), 'fraquinho', 9,
                wraplength=px(500), justify='left').pack(anchor='w')
         bts = ttk.Frame(corpo)
         bts.pack(fill='x', pady=(px(16), 0))
-        comp.Link(bts, t('atu_ver_github'), lambda: abrir_link(nova.link), tamanho=9).pack(side='left')
-        self.bt_atualizar = ttk.Button(bts, text=t('bt_atualizar_agora') if self.sozinho
-                                       else t('bt_abrir_pagina_baixar'), style='Primario.TButton',
+        if self.sozinho:
+            comp.Link(bts, t('atu_ver_github'), lambda: abrir_link(nova.link), tamanho=9).pack(side='left')
+        self.bt_atualizar = icones.Botao(bts, text=t('bt_atualizar_agora') if self.sozinho
+                                       else t('atu_ver_versao_github'), style='Primario.TButton',
                                        command=self.atualizar)
         self.bt_atualizar.pack(side='right')
-        self.bt_manter = ttk.Button(bts, text=t('bt_manter_versao'), command=self.manter)
+        self.bt_manter = icones.Botao(bts, text=t('bt_manter_versao'), command=self.manter)
         self.bt_manter.pack(side='right', padx=(0, px(10)))
         self.bind('<Escape>', lambda e: self.manter())
         self.bt_atualizar.focus_set()
@@ -6631,11 +8558,11 @@ class JanelaAtualizacao(Janela):
             abrir_link(self.novidade.link)
             self.destroy()
             return
-        registro.log(f'Atualizando para {self.novidade.tag}: {self.novidade.zip}')
+        registro.log(f'Atualizando para {self.novidade.tag}: {self.novidade.instalador}')
         self._limpar()
         corpo = self.corpo
         rotulo(corpo, t('atu_titulo_baixando').upper(), 'destaque', 14, negrito=True).pack(anchor='w')
-        rotulo(corpo, self.app.zoeira.texto('M04'), tamanho=11, wraplength=px(500), justify='left').pack(
+        rotulo(corpo, t('atu_baixando_instalador'), tamanho=11, wraplength=px(500), justify='left').pack(
             anchor='w', pady=(px(8), px(12)))
         self.barra = ttk.Progressbar(corpo, length=px(460), mode='determinate', maximum=1000)
         self.barra.pack(fill='x')
@@ -6661,37 +8588,36 @@ class JanelaAtualizacao(Janela):
             else:
                 texto = t('atu_baixando_sem_total', feito=mb(tr.feito))
             self.situacao.config(text=texto)
-            self._root().after(150, self._acompanhar)
+            self.after(150, self._acompanhar)
             return
         if tr.erro is not None:
-            registro.log_erro('Atualização automática falhou', tr.erro)
+            registro.log_erro(t('texto_cotw_app_6864'), tr.erro)
             self._falhou()
             return
         self.barra.config(value=1000)
-        self.situacao.config(text=self.app.zoeira.texto('M06'))
-        self._root().after(1500, self._reabrir)
+        self._abrir_instalador()
 
     def _falhou(self):
         self._limpar()
         corpo = self.corpo
         rotulo(corpo, t('atu_titulo').upper(), 'aviso', 14, negrito=True).pack(anchor='w')
-        self.texto_falha = self.app.zoeira.texto('M07')
+        self.texto_falha = t('atu_falha_instalador')
         rotulo(corpo, self.texto_falha, tamanho=10, wraplength=px(500), justify='left').pack(
             anchor='w', pady=(px(8), px(14)))
         bts = ttk.Frame(corpo)
         bts.pack(fill='x')
-        ttk.Button(bts, text=t('bt_abrir_pagina_baixar'), style='Primario.TButton',
+        icones.Botao(bts, text=t('bt_abrir_pagina_baixar'), style='Primario.TButton',
                    command=lambda: (abrir_link(self.novidade.link), self.destroy())).pack(side='right')
-        ttk.Button(bts, text=t('bt_fechar'), command=self.destroy).pack(side='right', padx=(0, px(10)))
+        icones.Botao(bts, text=t('bt_fechar'), command=self.destroy).pack(side='right', padx=(0, px(10)))
 
-    def _reabrir(self):
+    def _abrir_instalador(self):
         try:
-            atualizacao.reabrir(self.trabalho.programa)
+            atualizacao.abrir_instalador(self.trabalho.programa, self.novidade)
         except Exception as e:
-            registro.log_erro('Não consegui abrir a versão nova', e)
+            registro.log_erro(t('texto_cotw_app_6887'), e)
             self._falhou()
             return
-        registro.log('Versão nova aberta; fechando esta.')
+        registro.log(t('texto_cotw_app_6890'))
         self.app.destroy()
 
 
@@ -6701,20 +8627,21 @@ class JanelaSugestao(Janela):
 
     TIPOS = ('ideia', 'erro', 'elogio', 'outro')
 
-    def __init__(self, app, tipo='ideia', detalhes=None, parent=None):
-        super().__init__(app, t('sug_titulo'), parent=parent)
+    def __init__(self, app, tipo='ideia', detalhes=None, parent=None, resposta=None):
+        super().__init__(app, t('recado_responder' if resposta else 'sug_titulo'), parent=parent)
         c = temas.CORES[temas.atual()]
         self.detalhes = detalhes
+        self.resposta = resposta              # id do recado do Sherpa que está sendo respondido
         self.envio = None
         corpo = ttk.Frame(self, padding=(px(26), px(22), px(26), px(18)))
         corpo.pack(fill='both', expand=True)
         rotulo(corpo, t('sug_titulo').upper(), 'destaque', 14, negrito=True).pack(anchor='w')
-        rotulo(corpo, t('sug_sub'), 'fraco', 10, wraplength=px(480), justify='left').pack(anchor='w', pady=(px(4), px(12)))
+        rotulo(corpo, t('recado_resposta_sub' if resposta else 'sug_sub'), 'fraco', 10, wraplength=px(480), justify='left').pack(anchor='w', pady=(px(4), px(12)))
         chips = ttk.Frame(corpo)
         chips.pack(anchor='w')
         self.chips = {}
         for k in self.TIPOS:
-            ch = tk.Label(chips, text=t('sug_' + k), font=temas.fonte(10, 'bold'), bd=0, padx=px(12), pady=px(4),
+            ch = icones.Rotulo(chips, text=t('sug_' + k), font=temas.fonte(10, 'bold'), bd=0, padx=px(12), pady=px(4),
                           cursor='hand2', highlightthickness=1)
             ch.pack(side='left', padx=(0, px(8)))
             ch.bind('<Button-1>', lambda e, k=k: self.escolher(k))
@@ -6726,7 +8653,7 @@ class JanelaSugestao(Janela):
                              highlightthickness=1, highlightbackground=c['borda'], highlightcolor=c['destaque'])
         self.texto.pack(fill='both', expand=True, pady=(px(12), 0))
         self._dica_vazia = True
-        if rascunho.get('texto') and not detalhes:
+        if rascunho.get('texto') and not detalhes and not resposta:
             self.texto.insert('1.0', rascunho['texto'])
             self._dica_vazia = False
         else:
@@ -6751,14 +8678,19 @@ class JanelaSugestao(Janela):
         if rascunho.get('contato'):
             self.contato.insert(0, rascunho['contato'])
         self.com_log = tk.BooleanVar(value=False)
-        ttk.Checkbutton(corpo, text=t('sug_log'), variable=self.com_log).pack(anchor='w', pady=(px(10), 0))
+        self.log_preview = None
+        faixa_log = ttk.Frame(corpo)
+        faixa_log.pack(fill='x', pady=(px(10), 0))
+        ttk.Checkbutton(faixa_log, text=t('sug_log_curto'), variable=self.com_log).pack(side='left')
+        icones.Botao(faixa_log, text=t('sug_ver_log'), command=self.ver_log).pack(side='right')
+        self.caixa_log = tk.Text(corpo, height=5, width=54, wrap='word', font=temas.fonte(8))
         self.aviso = rotulo(corpo, '', 'aviso', 9, wraplength=px(480), justify='left')
         self.aviso.pack(anchor='w', pady=(px(6), 0))
         bts = ttk.Frame(corpo)
         bts.pack(fill='x', pady=(px(10), 0))
-        self.bt_enviar = ttk.Button(bts, text=t('bt_enviar'), style='Primario.TButton', command=self.enviar)
+        self.bt_enviar = icones.Botao(bts, text=t('bt_enviar'), style='Primario.TButton', command=self.enviar)
         self.bt_enviar.pack(side='right')
-        ttk.Button(bts, text=t('bt_cancelar'), command=self.destroy).pack(side='right', padx=(0, px(10)))
+        icones.Botao(bts, text=t('bt_cancelar'), command=self.destroy).pack(side='right', padx=(0, px(10)))
         self.bind('<Escape>', lambda e: self.destroy())
         _centralizar(self, parent or app)
         self.texto.focus_set()
@@ -6782,16 +8714,33 @@ class JanelaSugestao(Janela):
 
     def _conteudo(self):
         texto = self.escrito()
+        if self.resposta:
+            texto = f'[Resposta ao recado {self.resposta}]\n' + texto
         if self.detalhes:
-            texto = (texto + '\n\n' if texto else '') + '----- erro -----\n' + self.detalhes
+            texto = (texto + '\n\n' if texto else '') + t('texto_cotw_app_6987') + self.detalhes
         return texto
+
+    def ver_log(self):
+        if self.caixa_log.winfo_manager():
+            self.caixa_log.pack_forget()
+            return
+        self.log_preview = registro.mascarar(registro.conteudo_atual(limite=envio.LIMITE_LOG))
+        self.caixa_log.config(state='normal')
+        self.caixa_log.delete('1.0', 'end')
+        self.caixa_log.insert('1.0', self.log_preview or t('sug_log_vazio'))
+        self.caixa_log.config(state='disabled')
+        self.caixa_log.pack(fill='x', before=self.aviso, pady=(px(5), 0))
 
     def enviar(self):
         if not self.escrito() and not self.detalhes:
             self.aviso.config(text=t('sug_vazio'))
             return
         tipo, texto, contato = self.tipo, self._conteudo(), self.contato.get().strip()
-        log = registro.conteudo_atual(limite=envio.LIMITE_LOG) if self.com_log.get() else ''
+        log = ''
+        if self.com_log.get():
+            log = self.log_preview
+            if log is None:
+                log = registro.conteudo_atual(limite=envio.LIMITE_LOG)
         if not envio.ligado():
             self.clipboard_clear()
             self.clipboard_append(registro.mascarar(texto + ('\n\n----- log -----\n' + log if log else '')))
@@ -6814,66 +8763,115 @@ class JanelaSugestao(Janela):
             self._root().after(150, lambda: self._esperar(texto, contato, vezes - 1))
             return
         if self.envio.pronto and self.envio.erro is None:
-            idiomas.apagar_config('sugestao_rascunho')
+            if not self.resposta:
+                idiomas.apagar_config('sugestao_rascunho')
             app = self.app
+            elogio = self.tipo == 'elogio' and zoeira.ligada()
             self.destroy()
-            app.falar(app.zoeira.fala('S01'), perto=app.link_sugestao)
+            app.falar(app.zoeira.fala('S03' if elogio else 'S01'), perto=app.link_sugestao)
             return
         registro.log(f'Sugestão não enviada: {self.envio.erro!r}', 'AVISO')
-        if not self.detalhes:
+        if not self.detalhes and not self.resposta:
             idiomas.salvar_config(sugestao_rascunho={'texto': self.escrito(), 'contato': contato})
         self.bt_enviar.config(state='normal')
         self.aviso.config(text=self.app.zoeira.texto('S02'))
 
 
 class JanelaDev(Janela):
-    """Modo dev (escondido): avançar missões da história. Só para testes; textos só em português,
-    de propósito (nada nos textos do app fala deste modo)."""
+    """Ferramentas experimentais de progresso para saves de teste."""
 
     def __init__(self, app):
-        super().__init__(app, 'Modo dev')
+        super().__init__(app, t('dev_titulo'))
         self.protocol('WM_DELETE_WINDOW', self.destroy)
         c = temas.CORES[temas.atual()]
         corpo = ttk.Frame(self, padding=(px(26), px(22), px(26), px(18)))
         corpo.pack(fill='both', expand=True)
-        rotulo(corpo, 'MODO DEV · AVANÇAR MISSÕES', 'voltar' if 'voltar' in c else 'aviso', 14, negrito=True).pack(anchor='w')
-        rotulo(corpo, 'Só para testes. Conclui as próximas missões da história do mapa, sem dar recompensas '
-                      '(dinheiro, XP, itens). Antes faz backup das missões: dá para desfazer em "Restaurar missões". '
-                      'Depois, abra o jogo e entre no mapa.', 'fraco', 9, wraplength=px(480),
+        rotulo(corpo, t('dev_cab'), 'voltar' if 'voltar' in c else 'aviso', 14, negrito=True).pack(anchor='w')
+        rotulo(corpo, t('dev_intro'), 'fraco', 9, wraplength=px(480),
                justify='left').pack(anchor='w', pady=(px(6), px(12)))
         linha = ttk.Frame(corpo)
         linha.pack(fill='x')
-        rotulo(linha, 'Mapa', 'fraco', 9).pack(side='left')
+        rotulo(linha, t('dev_mapa'), 'fraco', 9).pack(side='left')
+        self.tipo = ttk.Combobox(linha, values=(t('dev_hist'), t('dev_sec')), state='readonly', width=13)
+        self.tipo.current(0)
+        self.tipo.pack(side='left', padx=(px(8), 0))
+        self.tipo.bind('<<ComboboxSelected>>', lambda e: self.carregar_mapas())
+        self.acao = ttk.Combobox(corpo, values=(t('dev_avancar'), t('dev_voltar'), t('dev_inicio')),
+                                 state='readonly', width=26)
+        self.acao.current(0)
+        self.acao.pack(anchor='w', before=linha, pady=(0, px(6)))
+        self.acao.bind('<<ComboboxSelected>>', lambda e: self.carregar_mapas())
         self.mapas = []
-        for k in sorted(app.mapas):
-            falta = avancar.maximo(app.dados_save, k) if app.dados_save is not None else 0
-            if falta > 0:
-                self.mapas.append((k, falta))
-        nomes = [f'{core.nome_do_mapa(k)} (faltam {f})' for k, f in self.mapas]
-        self.combo = ttk.Combobox(linha, values=nomes, state='readonly', width=40)
+        self.combo = ttk.Combobox(linha, state='readonly', width=34)
         self.combo.pack(side='left', padx=(px(8), px(16)))
         self.combo.bind('<<ComboboxSelected>>', lambda e: self.atualizar())
-        rotulo(linha, 'Quantas', 'fraco', 9).pack(side='left')
+        rotulo(linha, t('dev_quantidade'), 'fraco', 9).pack(side='left')
         self.n = tk.IntVar(value=1)
         self.spin = ttk.Spinbox(linha, from_=1, to=1, textvariable=self.n, width=4, command=self.atualizar)
         self.spin.pack(side='left', padx=(px(8), 0))
         self.spin.bind('<KeyRelease>', lambda e: self.atualizar())
-        rotulo(corpo, 'O QUE VAI SER CONCLUÍDO', 'fraco', 8, negrito=True).pack(anchor='w', pady=(px(14), px(4)))
-        self.lista = rotulo(corpo, '', tamanho=10, wraplength=px(480), justify='left')
-        self.lista.pack(anchor='w', fill='x')
+        rotulo(corpo, t('dev_lista'), 'fraco', 8, negrito=True).pack(anchor='w', pady=(px(14), px(4)))
+        area_lista = ttk.Frame(corpo)
+        area_lista.pack(fill='x')
+        self.lista = tk.Listbox(area_lista, height=10, font=temas.fonte(10),
+                                background=temas.cor('sup'), foreground=temas.cor('texto'))
+        rolagem = ttk.Scrollbar(area_lista, orient='vertical', command=self.lista.yview)
+        self.lista.configure(yscrollcommand=rolagem.set)
+        rolagem.pack(side='right', fill='y')
+        self.lista.pack(side='left', fill='x', expand=True)
         self.aviso = rotulo(corpo, '', 'fraquinho', 9, wraplength=px(480), justify='left')
         self.aviso.pack(anchor='w', pady=(px(8), 0))
         bts = ttk.Frame(corpo)
         bts.pack(fill='x', pady=(px(16), 0))
-        self.bt_avancar = ttk.Button(bts, text='Avançar', style='Primario.TButton', command=self.avancar)
+        self.bt_avancar = icones.Botao(bts, text=t('dev_avancar'), style='Primario.TButton', command=self.avancar)
         self.bt_avancar.pack(side='right')
-        ttk.Button(bts, text=t('bt_fechar'), command=self.destroy).pack(side='right', padx=(0, px(10)))
+        icones.Botao(bts, text=t('bt_fechar'), command=self.destroy).pack(side='right', padx=(0, px(10)))
+        lote = ttk.LabelFrame(corpo, text=t('dev_lote'), padding=px(8))
+        lote.pack(fill='x', pady=(px(10), 0))
+        for indice, (inicio, sec, texto) in enumerate(((False, False, 'max_hist'), (False, True, 'max_sec'),
+                                                          (True, False, 'min_hist'), (True, True, 'min_sec'))):
+            chave_texto = 'dev_lote_' + texto
+            icones.Botao(lote, text=t(chave_texto),
+                       command=lambda a=inicio, b=sec, k=chave_texto: self.operar_lote(a, b, k)).grid(
+                row=indice // 2, column=indice % 2, sticky='ew', padx=px(3), pady=px(3))
+        lote.columnconfigure((0, 1), weight=1)
+        self.todos_mapas = tk.BooleanVar(value=False)
+        ttk.Checkbutton(lote, text=t('dev_lote_todos'), variable=self.todos_mapas).grid(
+            row=2, column=0, columnspan=2, sticky='w', padx=px(3), pady=(px(4), 0))
         self.bind('<Escape>', lambda e: self.destroy())
-        if self.mapas:
-            ini = [i for i, (k, _) in enumerate(self.mapas) if k == app.foco]
-            self.combo.current(ini[0] if ini else 0)
-        self.atualizar()
+        self.carregar_mapas()
         _centralizar(self, app)
+
+    def usa_secundarias(self):
+        return self.tipo.current() == 1
+
+    def carregar_mapas(self):
+        escolhido, _ = self.escolhido()
+        dados = self.app.dados_save
+        self.mapas = []
+        self.bases = {}
+        if dados is not None:
+            backups = core.listar_backups(self.app.save_atual, self.app.raiz) if self.acao.current() == 0 else ()
+            for chave in sorted(core.MAPAS):
+                try:
+                    base = avancar.base_para_avancar(dados, chave, backups)
+                except (OSError, core.ErroSave):
+                    base = dados
+                self.bases[chave] = base
+                if self.acao.current() != 0:
+                    falta = len(avancar.alvos_para_voltar(dados, chave, self.usa_secundarias()))
+                elif self.usa_secundarias():
+                    falta = len(avancar.secundarias_disponiveis(base, chave, experimental=True))
+                else:
+                    falta = avancar.maximo(base, chave)
+                self.mapas.append((chave, falta))
+        self.combo['values'] = [f'{core.nome_do_mapa(chave)} ({falta})' for chave, falta in self.mapas]
+        if self.mapas:
+            alvo = escolhido if escolhido is not None else self.app.foco
+            self.combo.current(next((i for i, (k, _) in enumerate(self.mapas) if k == alvo), 0))
+        else:
+            self.combo.set('')
+        self.atualizar()
 
     def escolhido(self):
         i = self.combo.current()
@@ -6885,170 +8883,297 @@ class JanelaDev(Janela):
             n = int(self.n.get())
         except (tk.TclError, ValueError):
             n = 1
-        return max(1, min(n, falta or 1))
+        return falta if self.acao.current() == 2 else max(1, min(n, falta or 1))
 
     def atualizar(self):
         chave, falta = self.escolhido()
-        if chave is None:
-            self.lista.config(text='Nenhum mapa com história por fazer neste save.')
+        self.lista.delete(0, 'end')
+        if chave is None or not falta:
+            plano = voltar.planejar(self.app.dados_save, chave) if chave is not None else None
+            self.lista.insert('end', t('dev_indisponivel'))
+            self.aviso.config(text=t('dev_concluido') if plano else
+                              t('dev_entre_mapa'))
             self.bt_avancar.state(['disabled'])
             return
-        self.spin.config(to=falta)
+        self.spin.config(to=falta, state='disabled' if self.acao.current() == 2 else 'normal')
+        if self.acao.current() == 2:
+            self.n.set(falta)
+        self.bt_avancar.config(text=self.acao.get())
         n = self.quantas()
-        save_obj = self.app.dados_save
+        save_obj = self.bases[chave]
         plano = voltar.planejar(save_obj, chave)
-        historia = avancar.historia_que_avanca(save_obj, chave, n)
-        ids = avancar.alvos(save_obj, chave, n)
+        if self.acao.current() != 0:
+            missoes = avancar.alvos_para_voltar(save_obj, chave, self.usa_secundarias())[:n]
+            self.lista.insert('end', *(self.app.nome_missao(plano, m) for m in missoes))
+            self.aviso.config(text=t('dev_experimental'))
+            self.bt_avancar.state(['!disabled'])
+            return
+        if self.usa_secundarias():
+            historia = avancar.secundarias_disponiveis(save_obj, chave, experimental=True)[:n]
+            ids = [m.id for m in historia]
+        else:
+            historia = avancar.historia_que_avanca(save_obj, chave, n)
+            ids = avancar.alvos(save_obj, chave, n)
         sem_modelo = [i for i in ids if str(i) not in avancar.modelos().get(str(chave), {})]
-        linhas = [f'{plano.posicao(m)}. {self.app.nome_missao(plano, m)}' for m in historia]
+        linhas = [f'{i}. {self.app.nome_missao(plano, m)}' for i, m in enumerate(historia, 1)]
         invisiveis = len(ids) - len([m for m in historia if m.id in ids])
-        self.lista.config(text='\n'.join(linhas) or '-')
+        self.lista.insert('end', *linhas)
         extra = []
+        if self.usa_secundarias():
+            pendentes = sum(m.tipo == 'S' and m.visivel and m.estado != core.CONCLUIDA
+                            for m in plano.missoes.values())
+            if pendentes > falta:
+                extra.append(t('dev_sec_faltam', n=pendentes - falta))
         if invisiveis > 0:
-            extra.append(f'+ {invisiveis} gatilho(s) invisível(is) do jogo.')
+            extra.append(t('dev_gatilhos', n=invisiveis))
         if sem_modelo:
-            extra.append(f'{len(sem_modelo)} sem modelo de missão concluída: usa o padrão (menos testado).')
-        self.aviso.config(text='  '.join(extra))
+            extra.append(t('dev_sem_modelo', n=len(sem_modelo)))
+        self.aviso.config(text='  '.join(extra) or t('dev_experimental'))
         self.bt_avancar.state(['!disabled'])
+
+    def operar_lote(self, inicio, secundarias, texto):
+        app = self.app
+        if not app._pode_alterar(self):
+            return
+        try:
+            save = app.save_atual
+            original = core.Save.abrir(save.arquivo)
+            backups = core.listar_backups(save, app.raiz)
+            chaves = None if self.todos_mapas.get() else [k for k in (self.escolhido()[0],) if k is not None]
+            conteudo, alteradas, fora = avancar.montar_lote(original, backups, inicio=inicio,
+                                                            secundarias=secundarias, chaves=chaves)
+            mapas = ', '.join(core.nome_do_mapa(k) for k in alteradas)
+            ignoradas = '\n'.join(f'{core.nome_do_mapa(k)} · {t(motivo)}' for k, motivo in fora.items())
+            if not alteradas:
+                messagebox.showinfo(TITULO, t('dev_lote_nenhum') + '\n\n' + ignoradas, parent=self)
+                return
+            if not messagebox.askyesno(TITULO, t('dev_lote_confirmar', acao=t(texto), mapas=mapas), parent=self):
+                return
+            backup = avancar.aplicar_lote(save, app.raiz, original, conteudo, alteradas, inicio=inicio)
+        except (OSError, core.ErroSave) as erro:
+            app.mostrar_erro(erro, t(texto), parent=self)
+            app.recarregar()
+            return
+        app.mexeu_nesta_abertura = True
+        app.recarregar()
+        app.avisar_resultado(backup)
+        self.carregar_mapas()
+        messagebox.showinfo(TITULO, t('dev_lote_resultado', mapas=mapas, fora=ignoradas or '—'), parent=self)
 
     def avancar(self):
         chave, _ = self.escolhido()
         if chave is None:
             return
         n = self.quantas()
-        if not messagebox.askyesno(TITULO, f'Concluir {n} missão(ões) da história em {core.nome_do_mapa(chave)}?\n\n'
-                                           'Antes eu faço backup das missões.', parent=self):
+        grupo = t('dev_sec' if self.usa_secundarias() else 'dev_hist')
+        if not messagebox.askyesno(TITULO, t('dev_confirmar', acao=self.acao.get(), n=n, grupo=grupo, mapa=core.nome_do_mapa(chave)), parent=self):
             return
-        if self.app.avancar_missoes(chave, n, parent=self):
-            self.destroy()
-            messagebox.showinfo(TITULO, f'Pronto! {n} missão(ões) concluída(s) em {core.nome_do_mapa(chave)}.\n\n'
-                                        + texto_abrir_jogo(self.app))
+        if self.app.avancar_missoes(chave, n, parent=self, secundarias=self.usa_secundarias(), experimental=True,
+                                     voltar_dev=self.acao.current() != 0):
+            self.carregar_mapas()
+            messagebox.showinfo(TITULO, t('dev_pronto', n=n, mapa=core.nome_do_mapa(chave)) + '\n\n'
+                                        + texto_abrir_jogo(self.app), parent=self)
 
 
 class JanelaHall(Janela):
-    """♥ Hall da fama: quem ajudou a criar e testar, cada um com a sua fala embaixo do nome."""
+    """♥ Hall da fama: uma sala de troféus. Placa de madeira no alto e um quadro dourado por pessoa,
+    com a homenagem, o canal e os achados dela. As cores são da sala (iguais no claro e no escuro)."""
+
+    COR = {'parede': '#21150d', 'quadro': '#342115', 'ouro': '#e0b754', 'borda': '#8a6a35', 'texto': '#f7ead0',
+           'fraco': '#cdb891', 'ovo': '#4a3110', 'cadeado': '#2a1a10'}
 
     def __init__(self, app):
-        super().__init__(app, mensagem_fixa('O01'))
-        self.protocol('WM_DELETE_WINDOW', self.destroy)
-        c = temas.CORES[temas.atual()]
-        corpo = ttk.Frame(self, padding=(px(26), px(22), px(26), px(18)))
-        corpo.pack(fill='both', expand=True)
-        cab = ttk.Frame(corpo)
-        cab.pack(fill='x')
-        rotulo(cab, '♥', tamanho=18, cursor='heart').pack(side='left', padx=(0, px(10)))
-        cab.winfo_children()[0].config(fg=CORACAO)
-        textos = ttk.Frame(cab)
-        textos.pack(side='left', fill='x')
-        rotulo(textos, mensagem_fixa('O01').upper(), negrito=True, tamanho=14).pack(anchor='w')
-        rotulo(textos, mensagem_fixa('O02'), 'fraco', 9, wraplength=px(640), justify='left').pack(anchor='w')
-        self.falas = {}
-        self.aberta = None
-        self.linhas = {}
-        for titulo, pessoas in ((t('hall_criacao'), HALL), (t('hall_canal'), HALL_CANAL)):
-            rotulo(corpo, titulo.upper(), 'fraco', 8, negrito=True).pack(anchor='w', pady=(px(14), px(4)))
-            grade = ttk.Frame(corpo)          # duas colunas: a janela não fica comprida demais
-            grade.pack(fill='x')
-            grade.columnconfigure((0, 1), weight=1, uniform='hall')
-            for i, (nome, codigo, canal) in enumerate(pessoas):
-                bloco = self._pessoa(grade, c, nome, codigo, canal)
-                bloco.grid(row=i // 2, column=i % 2, sticky='new', padx=(0 if i % 2 == 0 else px(5),
-                                                                        px(5) if i % 2 == 0 else 0))
-        self._achados(corpo, c)
-        rotulo(corpo, mensagem_fixa('O10'), 'fraquinho', 9, wraplength=px(700), justify='left').pack(
-            anchor='w', pady=(px(14), 0))
-        bts = ttk.Frame(corpo)
-        bts.pack(fill='x', pady=(px(16), 0))
-        ttk.Button(bts, text=t('hall_fechar'), style='Primario.TButton', command=self.destroy).pack(side='right')
+        super().__init__(app, mensagem_fixa('O01'), redimensionar=True)
+        c = self.COR
+        largura = max(px(560), min(px(900), app.winfo_width() - px(24)))
+        altura = max(px(420), min(px(760), app.winfo_height() - px(36)))
+        self.geometry(f'{largura}x{altura}')
+        self.largura = largura
+        self.configure(bg=c['parede'])
+        bts = tk.Frame(self, bg=c['parede'])
+        bts.pack(side='bottom', fill='x', padx=px(16), pady=px(10))
+        self.bt_fechar = PlacaTrofeu(bts, t('hall_fechar'), self.destroy, fundo=c['parede'])
+        self.bt_fechar.pack(side='right')
+        self.rolagem = comp.AreaRolavel(self, largura=None, margem=0, fundo=c['parede'])
+        self.rolagem.pack(fill='both', expand=True)
+        corpo = tk.Frame(self.rolagem.dentro, bg=c['parede'])
+        corpo.pack(fill='both', expand=True, padx=px(26), pady=(px(18), px(18)))
+        # a placa do alto
+        self.placa = tk.Canvas(corpo, height=px(96), bg=c['parede'], highlightthickness=0, bd=0)
+        self.placa.pack(fill='x')
+        self.placa.bind('<Configure>', lambda e: self._desenhar_placa(e.width, e.height))
+
+        self.achados = zoeira.achados()
+        self.falas, self.ovos, self.textos_abertos, self.cartoes = {}, {}, {}, {}
+        self.achado_aberto = None
+        self._progresso(corpo, c)
+        self._secao(corpo, t('hall_criador'))
+        self._cartao(corpo, c, *HALL_CRIADOR, largura=largura - px(110)).pack(fill='x')
+        self._secao(corpo, t('hall_referencia'))
+        self._cartao(corpo, c, *HALL_REFERENCIA, largura=largura - px(110), destaque=True).pack(fill='x')
+        self._secao(corpo, t('hall_criacao'))
+        grade = tk.Frame(corpo, bg=c['parede'])
+        grade.pack(fill='x')
+        grade.columnconfigure((0, 1), weight=1, uniform='hall')
+        for i, pessoa in enumerate(HALL):
+            self._cartao(grade, c, *pessoa, largura=largura // 2 - px(72)).grid(
+                row=i // 2, column=i % 2, sticky='nsew', pady=px(5), padx=(0, px(6)) if i % 2 == 0 else (px(6), 0))
+        self._rot(corpo, mensagem_fixa('O10'), 'fraco', 9, wraplength=largura - px(90), justify='center').pack(
+            pady=(px(16), 0))
         self.bind('<Escape>', lambda e: self.destroy())
         _centralizar(self, app)
 
-    def _pessoa(self, pai, c, nome, codigo, canal):
-        sup = c['sup']
-        bloco = ttk.Frame(pai)
-        linha = tk.Frame(bloco, bg=sup, highlightbackground=c['borda'], highlightthickness=1, cursor='hand2')
-        linha.pack(fill='x')
-        ini = tk.Label(linha, text=nome[:1], bg=c['destaque_suave'], fg=c['destaque'], width=2,
-                       font=temas.fonte(10, 'bold'), bd=0)
-        ini.pack(side='left', padx=(px(8), px(10)), pady=px(6), ipady=px(2))
-        nm = rotulo(linha, nome, negrito=True, fundo=sup)
-        nm.pack(side='left')
-        if canal:
-            comp.Link(linha, t('hall_ver_canal'), lambda: abrir_link(canal), fundo=sup, tamanho=8,
-                      cor=CORACAO, sublinhado=False, negrito=True).pack(side='right', padx=px(10))
-        fala = tk.Label(bloco, text=mensagem_fixa(codigo), bg=c['aviso_suave'], fg=c['texto'], bd=0,
-                        font=temas.fonte(9), wraplength=px(330), justify='left', anchor='w', padx=px(10),
-                        pady=px(7), highlightbackground=c['aviso_borda'], highlightthickness=1)
-        fala.pack(fill='x', padx=(px(16), 0), pady=(px(3), px(7)))     # já aberta
-        linha.config(cursor='')
-        self.falas[nome] = fala
-        self.linhas[nome] = linha
-        return bloco
+    def _rot(self, pai, texto='', cor='texto', tamanho=10, negrito=False, fundo=None, **op):
+        r = rotulo(pai, '', 'texto', tamanho, negrito=negrito, fundo=fundo or self.COR['parede'], **op)
+        r.cor_do_icone = self.COR[cor]
+        r.config(text=texto, fg=self.COR[cor])
+        return r
 
-    def _achados(self, pai, c):
-        """🥚 Achados raros: quantos são, os que a pessoa já achou (os outros ficam com 🔒)."""
-        lista = zoeira.achados()
+    def _desenhar_placa(self, w, h):
+        if w < px(300):
+            return
+        cv, c = self.placa, self.COR
+        self._foto = placa_de_madeira(cv, w, h, (px(58), w - px(58)), tam=px(70))
+        cv.delete('all')
+        cv.create_image(0, 0, image=self._foto, anchor='nw')
+        f = tkfont.Font(root=cv, font=temas.fonte(18, 'bold'))
+        titulo = mensagem_fixa('O01').upper()
+        cv.create_text(w / 2 + 1, h * 0.34 + 2, text=titulo, font=f, fill='#24140a')
+        cv.create_text(w / 2, h * 0.34, text=titulo, font=f, fill='#fbe7b5')
+        cv.create_text(w / 2, h * 0.70, text=mensagem_fixa('O02'), font=temas.fonte(9), fill=c['texto'],
+                       width=w - px(250), justify='center')
+
+    def _secao(self, corpo, titulo):
+        linha = tk.Frame(corpo, bg=self.COR['parede'])
+        linha.pack(fill='x', pady=(px(20), px(7)))
+        linha.columnconfigure((0, 2), weight=1, uniform='l')
+        for col in (0, 2):
+            tk.Frame(linha, bg=self.COR['borda'], height=1).grid(row=0, column=col, sticky='ew')
+        self._rot(linha, '◆  ' + titulo.upper() + '  ◆', 'ouro', 10, True).grid(row=0, column=1, padx=px(14))
+
+    def _progresso(self, corpo, c):
+        """Só a barra e a frase que ensina a ver as dicas."""
         total = len(zoeira.TODOS_RAROS)
-        self.achados = lista
-        cab = ttk.Frame(pai)
-        cab.pack(fill='x', pady=(px(16), px(4)))
-        rotulo(cab, t('hall_achados').upper(), 'fraco', 8, negrito=True).pack(side='left')
-        self.contagem = rotulo(cab, t('hall_achados_n', n=len(lista), total=total), 'aviso', 9, negrito=True)
+        linha = tk.Frame(corpo, bg=c['parede'])
+        linha.pack(fill='x', pady=(px(16), px(5)))
+        self._rot(linha, t('hall_achados'), negrito=True).pack(side='left')
+        self.contagem = self._rot(linha, t('hall_achados_n', n=len(self.achados), total=total), 'ouro', negrito=True)
         self.contagem.pack(side='right')
-        barra = tk.Frame(pai, bg=c['borda'], height=max(3, px(5)))
+        barra = tk.Frame(corpo, bg=c['quadro'], height=max(5, px(8)))
         barra.pack(fill='x')
         barra.pack_propagate(False)
-        if lista:
-            tk.Frame(barra, bg=c['aviso']).place(relx=0, rely=0, relwidth=len(lista) / total, relheight=1)
-        self.texto_achados = mensagem_fixa('Q02') if zoeira.ligada() else mensagem_fixa('Q05')
-        rotulo(pai, self.texto_achados, 'fraco', 9, wraplength=px(700), justify='left').pack(
-            anchor='w', pady=(px(8), px(8)))
-        grade = ttk.Frame(pai)
-        grade.pack(anchor='w')
-        self.ovos = {}
-        for i, cod in enumerate(zoeira.TODOS_RAROS):
-            achou = cod in lista
-            ovo = tk.Label(grade, text='🥚' if achou else '🔒', width=3, pady=px(3), bd=0,
-                           bg=c['aviso_suave'] if achou else c['fundo'],
-                           fg=c['aviso'] if achou else c['fraquinho'], font=temas.fonte(11),
-                           highlightthickness=1,
-                           highlightbackground=c['aviso_borda'] if achou else c['borda'],
-                           cursor='hand2' if achou else '')
-            ovo.grid(row=i // 8, column=i % 8, padx=px(2), pady=px(2))
-            if achou:
-                ovo.bind('<Button-1>', lambda e, k=cod: self.abrir_achado(k))
-            else:
-                comp.Dica(ovo, mensagem_fixa('Q03'))
-            self.ovos[cod] = ovo
-        self._grade_achados = grade
-        self.fala_achado = tk.Label(pai, text='', bg=c['aviso_suave'], fg=c['texto'], bd=0, font=temas.fonte(9),
-                                    wraplength=px(440), justify='left', anchor='w', padx=px(10), pady=px(7),
-                                    highlightbackground=c['aviso_borda'], highlightthickness=1)
-        self.achado_aberto = None
-        if lista and len(lista) == total:
-            rotulo(pai, '🏆 ' + mensagem_fixa('Q04', total=total), 'aviso', 9, negrito=True, wraplength=px(700),
-                   justify='left').pack(anchor='w', pady=(px(8), 0))
-        elif lista:
-            rotulo(pai, t('hall_achados_dica'), 'fraquinho', 9, wraplength=px(700), justify='left').pack(
-                anchor='w', pady=(px(6), 0))
+        if self.achados:
+            tk.Frame(barra, bg=c['ouro']).place(relx=0, rely=0, relwidth=len(self.achados) / total, relheight=1)
+        if not zoeira.ligada():
+            self.texto_achados = mensagem_fixa('Q05')
+        elif len(self.achados) == total:
+            self.texto_achados = mensagem_fixa('Q04', total=total)
+        else:
+            self.texto_achados = t('hall_passe_mouse')
+        if self.achados:
+            self.texto_achados += ' ' + t('hall_clique_ovo')
+        self._rot(corpo, self.texto_achados, 'fraco', 9, wraplength=self.largura - px(90), justify='left').pack(
+            anchor='w', pady=(px(7), 0))
+
+    def _cartao(self, pai, c, nome, codigo, canal, achados, *, largura, destaque=False):
+        sup = c['quadro']
+        cartao = tk.Frame(pai, bg=sup, highlightbackground=c['ouro'] if destaque else c['borda'],
+                          highlightthickness=max(2, px(2)))
+        dentro = tk.Frame(cartao, bg=sup)
+        dentro.pack(fill='both', expand=True, padx=px(16), pady=px(13))
+        cab = tk.Frame(dentro, bg=sup)
+        cab.pack(fill='x')
+        lado = px(32)                       # medalha com a inicial
+        medalha = tk.Canvas(cab, width=lado, height=lado, bg=sup, highlightthickness=0, bd=0)
+        medalha.pack(side='left', padx=(0, px(10)))
+
+        def fazer():
+            p = comp.Pintura(lado, lado, sup)
+            p.circulo(lado / 2, lado / 2, lado / 2 - 0.5, c['ouro'], borda='#fbe7b5', espessura=max(1, px(2)))
+            return p
+        medalha.create_image(0, 0, anchor='nw', image=comp.guardar_imagem(self, ('medalha', sup, lado), fazer))
+        medalha.create_text(lado / 2, lado / 2, text=nome[:1], font=temas.fonte(12, 'bold'), fill='#3d2413')
+        self._rot(cab, nome, 'texto', 13 if destaque else 12, True, fundo=sup).pack(side='left')
+        if canal:
+            link = comp.Link(cab, t('hall_ver_canal'), lambda: abrir_link(canal), fundo=sup, tamanho=9,
+                             cor=c['ouro'], sublinhado=False, negrito=True)
+            link.cor_hover = '#ffffff'
+            link.pack(side='right')
+        texto = mensagem_fixa(codigo) if codigo else ''
+        if codigo == 'O09':
+            texto += '\n\n' + mensagem_fixa('O11')
+        fala = self._rot(dentro, texto, tamanho=10, fundo=sup, wraplength=largura, justify='left')
+        fala.pack(anchor='w', pady=(px(9), px(9)))
+        self.falas[nome] = fala
+        faltam = len([k for k in achados if k not in self.achados])
+        linha = tk.Frame(dentro, bg=sup)
+        linha.pack(fill='x')
+        for cod in achados:
+            self._ovo(linha, c, cod, dentro, largura).pack(side='left', padx=(0, px(5)))
+        self._rot(linha, t('hall_achou_todos') if not faltam else
+                  t('hall_falta_um') if faltam == 1 else t('hall_faltam_n', n=faltam), 'fraco', 9, fundo=sup).pack(
+            side='left', padx=(px(6), 0))
+        self.cartoes[nome] = cartao
+        dentro.cartao = cartao
+        return cartao
+
+    def _ovo(self, linha, c, cod, cartao, largura):
+        achou = cod in self.achados
+        normal = c['ouro'] if achou else c['borda']
+        ovo = icones.Rotulo(linha, text='🥚' if achou else '🔒', takefocus=1, bd=0, padx=px(8), pady=px(5),
+                            tam_do_icone=px(22), cor_do_icone=c['ouro'] if achou else c['fraco'],
+                            bg=c['ovo'] if achou else c['cadeado'], cursor='hand2', highlightthickness=2,
+                            highlightbackground=normal, highlightcolor='#ffffff')
+        ovo.bind('<Enter>', lambda e: ovo.configure(highlightbackground='#ffffff'), add='+')
+        ovo.bind('<Leave>', lambda e: ovo.configure(highlightbackground=normal), add='+')
+        if achou:
+            for evento in ('<Button-1>', '<Return>', '<space>'):
+                ovo.bind(evento, lambda e: self.abrir_achado(cod), add='+')
+        else:
+            ovo.dica = t('achado_dica_' + cod[1:])
+            comp.Dica(ovo, ovo.dica, atraso=150, teclado=True)
+        self.ovos[cod] = ovo
+        ovo.lugar, ovo.largura = cartao, largura
+        return ovo
 
     def abrir_achado(self, codigo):
-        """Mostra o texto do achado embaixo da grade (clicar de novo fecha)."""
-        c = temas.CORES[temas.atual()]
-        if self.achado_aberto in self.ovos:
-            self.ovos[self.achado_aberto].config(highlightbackground=c['aviso_borda'])
-        if self.achado_aberto == codigo:
+        """Mostra o texto inteiro do achado dentro do cartão da pessoa (clicar no ovo de novo esconde)."""
+        aberto = self.textos_abertos.pop(codigo, None)
+        if aberto is not None:
+            aberto.destroy()
             self.achado_aberto = None
-            self.fala_achado.pack_forget()
             return
+        c = self.COR
+        ovo = self.ovos[codigo]
+        texto = mensagem_fixa(codigo)
+        if codigo == 'R15':
+            texto = t('achado_nome_15') + '\n\n' + texto
+        caixa = tk.Frame(ovo.lugar, bg=c['ovo'], highlightbackground=c['ouro'], highlightthickness=1)
+        caixa.pack(fill='x', pady=(px(10), 0))
+        self._rot(caixa, texto, fundo=c['ovo'], wraplength=ovo.largura - px(32), justify='left').pack(
+            anchor='w', padx=px(14), pady=px(11))
+        caixa.texto = texto
+        self.textos_abertos[codigo] = caixa
         self.achado_aberto = codigo
-        self.ovos[codigo].config(highlightbackground=c['aviso'])
-        self.fala_achado.config(text=mensagem_fixa(codigo))
-        self.fala_achado.pack(fill='x', pady=(px(6), 0), after=self._grade_achados)
+        # logo depois de abrir, a janela ainda está se ajeitando: confere o lugar mais de uma vez
+        for espera in (1, 120, 400):
+            self._root().after(espera, lambda: self._mostrar(ovo.lugar.cartao, caixa))
 
-    def abrir(self, nome):
-        """As falas já ficam abertas; isto só leva a fala da pessoa para a vista."""
-        self.aberta = nome
+    def _mostrar(self, cartao, caixa):
+        """Rola até o cartão da pessoa, começando pelo nome dela."""
+        try:
+            if not caixa.winfo_exists():
+                return
+            self.update_idletasks()
+            rol = self.rolagem
+            total = max(1, rol.dentro.winfo_reqheight())
+            rol.canvas.configure(scrollregion=(0, 0, rol.canvas.winfo_width(), total))
+            topo, visivel = rol.canvas.canvasy(0), rol.canvas.winfo_height()
+            y = cartao.winfo_rooty() - rol.dentro.winfo_rooty()
+            if y < topo or y + cartao.winfo_height() > topo + visivel:
+                rol.canvas.yview_moveto(max(0, y - px(12)) / total)
+        except tk.TclError:
+            pass
 
 
 class JanelaFechar(Janela):
@@ -7077,7 +9202,7 @@ class JanelaFechar(Janela):
             self.recado = zo.texto_do_baralho('fechar_recado', ('N08', 'N09', 'N10', 'N11'))
         if self.recado:
             c = temas.CORES[temas.atual()]
-            caixa = tk.Label(corpo, text=self.recado, bg=c['sup'], fg=c['fraco'], font=temas.fonte(9), bd=0,
+            caixa = icones.Rotulo(corpo, text=self.recado, bg=c['sup'], fg=c['texto'], font=temas.fonte(11, 'bold'), bd=0,
                              wraplength=px(420), justify='left', anchor='w', padx=px(12), pady=px(9),
                              highlightbackground=c['borda'], highlightthickness=1,
                              cursor='hand2' if self.recado_canal else '')
@@ -7086,10 +9211,10 @@ class JanelaFechar(Janela):
                 caixa.bind('<Button-1>', lambda e: abrir_link(LINK_YOUTUBE))
         bts = ttk.Frame(corpo)
         bts.pack(fill='x', pady=(px(18), 0))
-        self.bt_fechar = ttk.Button(bts, text=t('fechar_fechar'), style='Primario.TButton',
+        self.bt_fechar = icones.Botao(bts, text=t('fechar_fechar'), style='Primario.TButton',
                                     command=self.fechar_programa)
         self.bt_fechar.pack(side='right')
-        ttk.Button(bts, text=t('fechar_continuar'), command=self.continuar).pack(side='right', padx=(0, px(10)))
+        icones.Botao(bts, text=t('fechar_continuar'), command=self.continuar).pack(side='right', padx=(0, px(10)))
         # rodapé: versão, autor, GitHub, Apoiar e ♥
         pe = ttk.Frame(self, padding=(px(28), 0, px(28), px(14)))
         pe.pack(fill='x')
@@ -7129,7 +9254,7 @@ class JanelaApoio(Janela):
         c = temas.CORES[temas.atual()]
         corpo = ttk.Frame(self, padding=(px(30), px(22), px(30), px(20)))
         corpo.pack(fill='both', expand=True)
-        arte = tk.Label(corpo, image=desenhar_xicara(self, c['fundo']), bg=c['fundo'], bd=0)
+        arte = icones.Rotulo(corpo, image=desenhar_xicara(self, c['fundo']), bg=c['fundo'], bd=0)
         arte.pack()
         rotulo(corpo, t('apoio_pergunta', programa=NOME_DO_PROGRAMA).upper(), negrito=True, tamanho=14).pack(
             pady=(px(10), px(6)))
@@ -7139,7 +9264,7 @@ class JanelaApoio(Janela):
         lista = ttk.Frame(corpo)
         lista.pack(fill='x', pady=(px(18), px(6)))
         for icone, nome, sub, link in (('☕', 'Buy Me a Coffee', t('apoio_bmc_sub'), LINK_BUYMEACOFFEE),
-                                       ('💠', 'LivePix (Pix)', t('apoio_livepix_sub'), LINK_LIVEPIX)):
+                                       ('◆', 'LivePix (Pix)', t('apoio_livepix_sub'), LINK_LIVEPIX)):
             self.opcoes.append((f'{icone}  {nome}', link))
             self._opcao(lista, icone, nome, sub, link)
 
@@ -7161,7 +9286,7 @@ class JanelaApoio(Janela):
             comp.Link(corpo, mensagem_fixa('P08'), lambda: abrir_link(LINK_YOUTUBE), tamanho=9,
                       cor=CORACAO, sublinhado=False).pack(pady=(px(8), 0))
         rotulo(corpo, t('apoio_obrigado', autor=AUTOR), 'quente', 10, negrito=True).pack(pady=(px(8), 0))
-        ttk.Button(corpo, text=t('bt_fechar'), command=self.destroy).pack(pady=(px(14), 0))
+        icones.Botao(corpo, text=t('bt_fechar'), command=self.destroy).pack(pady=(px(14), 0))
         _centralizar(self, parent or app)
 
     def _opcao(self, pai, icone, nome, sub, link):
@@ -7169,17 +9294,17 @@ class JanelaApoio(Janela):
         caixa = tk.Frame(pai, bg=c['sup'], highlightbackground=c['borda'], highlightthickness=1,
                          cursor='hand2' if link else '')
         caixa.pack(fill='x', pady=px(4))
-        ic = tk.Label(caixa, text=icone, bg=c['quente_suave'], fg=c['quente'], font=temas.fonte(13), width=3,
+        ic = icones.Rotulo(caixa, text=icone, bg=c['quente_suave'], fg=c['quente'], font=temas.fonte(13), width=3,
                       height=1)
         ic.pack(side='left', padx=px(12), pady=px(10))
         textos = tk.Frame(caixa, bg=c['sup'])
         textos.pack(side='left', fill='x', expand=True)
-        a = tk.Label(textos, text=nome if link else f'{nome}  {t("em_breve")}', bg=c['sup'], fg=c['texto'],
+        a = icones.Rotulo(textos, text=nome if link else f'{nome}  {t("em_breve")}', bg=c['sup'], fg=c['texto'],
                      font=temas.fonte(10, 'bold'), anchor='w')
         a.pack(fill='x')
-        b = tk.Label(textos, text=sub, bg=c['sup'], fg=c['fraco'], font=temas.fonte(9), anchor='w')
+        b = icones.Rotulo(textos, text=sub, bg=c['sup'], fg=c['fraco'], font=temas.fonte(9), anchor='w')
         b.pack(fill='x')
-        seta = tk.Label(caixa, text='→', bg=c['sup'], fg=c['quente'], font=temas.fonte(12, 'bold'))
+        seta = icones.Rotulo(caixa, text='→', bg=c['sup'], fg=c['quente'], font=temas.fonte(12, 'bold'))
         seta.pack(side='right', padx=px(14))
         if link:
             def entrar(_=None, cor=c['quente']):
@@ -7223,7 +9348,7 @@ def main():
     try:
         App().mainloop()
     except Exception as e:
-        registro.log_erro('Erro inesperado', e)
+        registro.log_erro(t('texto_cotw_app_342'), e)
         raise
 
 

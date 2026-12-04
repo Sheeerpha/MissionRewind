@@ -15,7 +15,7 @@
 [![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?style=for-the-badge)](#%EF%B8%8F-download)
 [![License](https://img.shields.io/github/license/Sheeerpha/MissionRewind?style=for-the-badge&color=555)](LICENSE)
 
-<img src="imagens/voltar_en.png" alt="Mission Rewind going back missions on Medved-Taiga" width="820">
+<img src="imagens/voltar_en.png" alt="Mission Rewind rewinding story missions on Medved-Taiga" width="820">
 
 </div>
 
@@ -34,6 +34,7 @@ Finished the missions of a reserve and want to play them again? Or a mission got
 | Backup before changing            | ❌ you have to remember             | ✅ automatic |
 | Undo                              | ❌                                  | ✅ one click |
 | Your original missions            | ❌ gone                             | ✅ kept forever 🔒 |
+| Copy of the whole save            | ❌                                  | ✅ automatic (Emergency Button) |
 
 Only the **mission progress** of the maps you pick changes. Your profile, level, money, skills, weapons, animals, trophies and everything else stay exactly as they are.
 
@@ -41,22 +42,22 @@ Only the **mission progress** of the maps you pick changes. Your profile, level,
 
 ## ⬇️ Download
 
-The program comes in **two versions**. Both are the **same program**, with the same features, and both update themselves. Pick the one you find easier:
+Mission Rewind comes in two editions with the same save features. Choose how you prefer to install and update:
 
 | | 🧩 **Installer** (recommended) | 📦 **Portable** (.zip) |
 |---|---|---|
-| **File** | `MissionRewind_Instalador_v1.0.0.exe` | `MissionRewind_v1.0.0.zip` |
+| **File** | `MissionRewind_Instalador_v1.1.0.exe` | `MissionRewind_v1.1.0.zip` |
 | **What you get** | Installed on the PC, with shortcuts in the Start menu and on the Desktop | A folder with the program, wherever you want |
 | **Needs administrator?** | No (installs only for your user) | No |
 | **To remove** | Windows Settings → Apps → Mission Rewind → Uninstall | Delete the folder |
-| **Updates** | Automatic, from the program itself | Automatic, from the program itself |
+| **Updates** | From the app, with confirmation in the installer | From the GitHub release page |
 
 > Your saves, backups and settings are never deleted (not even when uninstalling).
 
 **Where to download:** open **[Releases → latest version](https://github.com/Sheeerpha/MissionRewind/releases/latest)**, scroll down to **Assets** and click the file of the version you chose.
 
 ### 🧩 Installer, step by step
-1. Double-click `MissionRewind_Instalador_v1.0.0.exe`.
+1. Double-click `MissionRewind_Instalador_v1.1.0.exe`.
 2. Choose the language and click **Next** until **Install**. The Desktop shortcut comes ticked.
 3. At the end, click **Finish** with *Launch Mission Rewind* ticked. Then just open it from the Start menu or the shortcut.
 
@@ -78,7 +79,7 @@ The first time, in both versions, Windows will probably show a blue screen. It s
 Want to be sure? All the code is right here, and the files on the Releases page are **built automatically by GitHub** from this code.
 
 ### 🔔 Updates
-Every time it opens, the program checks for a new version and shows what changed. Click **Update now**: it downloads it (only from this GitHub), checks the file, swaps it in the same place and opens again. Or **Keep this version**, if you prefer.
+The app tells you when a new version is available. In the installed edition, **Update now** downloads and verifies the installer. The installer asks for confirmation and updates your existing installation folder. Open the app from its shortcut when it finishes. The portable edition opens the GitHub release page. If you use 1.0, download and run the new installer from GitHub for this first update.
 
 ---
 
@@ -89,17 +90,17 @@ Close the game, open the program and follow the **steps bar** at the top, from l
 | Step | What you do |
 |:---:|---|
 | **1. Check** | The program makes sure nothing (the game, Steam, OneDrive…) is using the save files. Blocking problems lock the step; simple warnings just ask *I read the warning, continue*. |
-| **2. Your save** | Found automatically (Steam or Epic), with the character's **level, XP and money** so you know it is yours. Click *Yes, this is my save*. More than one? *⇄ Switch save*. |
+| **2. Your save** | Found automatically (Steam, Epic or Microsoft Store, the last one still in testing), with the character's **level, XP and money** so you know it is yours. Click *Yes, this is my save*. More than one? *⇄ Switch save*. |
 | **3. Full backup** | *(required)* One click copies the whole save folder; you can give it a name. If your last one is more than 2 days old, the program suggests a new one. |
 | **4. Reset or go back** | Choose what to do, pick the map in the list (with search and a *With progress* filter), check and click the big button. |
 | **5. Play** | Open the game through the **same platform as the save** (the program reminds you: *Then open the game through STEAM*). If the cloud asks, choose **LOCAL**. |
 
 ### Two ways to start over
 
-<div align="center"><img src="imagens/modos_en.png" alt="Tutorial: Reset everything or go back missions" width="520"></div>
+<div align="center"><img src="imagens/modos_en.png" alt="Tutorial: Reset everything or Rewind story missions" width="820"></div>
 
 - 🔄 **Reset everything**: clears **all** missions of the map (story and side), like a new character. You can tick several maps at once, and the top banner shows each one's badge.
-- ⏪ **Go back missions**: the panel shows *You are on: **mission name***. On the **timeline** (click, drag, − / +, arrow keys or mouse wheel) you choose how many missions to go back, and it shows the **name of the mission you will restart at** and the list of what goes back.
+- ⏪ **Rewind story missions**: the panel shows *You are on: **mission name***. On the **timeline** (click, drag, − / +, arrow keys or mouse wheel) you choose how many missions to go back, and it shows the **name of the mission you will restart at** and the list of what goes back.
   - **0 = restart only the current mission** from its beginning: perfect for a stuck or bugged mission.
   - Side missions **linked** to those missions go back too (their names are shown first); other side missions do not change.
   - Mission names are read from **the game installed on your PC** (nothing from the game is shipped with the program), in your language.
@@ -111,38 +112,40 @@ Close the game, open the program and follow the **steps bar** at the top, from l
 ### Changed your mind?
 
 At the bottom of the window there is the **Need to undo?** box, always available:
-- **Restore missions**: brings back only the missions, from an automatic backup. The window highlights in yellow what will change before you confirm.
-- **Restore full save**: brings back the whole save from a full backup.
+- **Restore missions**: choose one reserve or all reserves, even if you have played since the backup. Compare **Now / After restoring** before you confirm.
+- **Restore full save**: returns your entire save to the time of the backup, including money, equipment and progress.
 - **History**: everything the program did on this save, day by day.
 - **How does it work?**: an illustrated tutorial.
 
-> 🔒 **Your original missions are always safe.** The first time you use the program, it keeps a backup of your missions as they were, and that **original backup is never deleted**. To get it back: *Restore missions* → the green **🔒 Original backup** row at the top → *Restore this backup*.
+> 🔒 **Your original missions are always safe.** The first time you use the program, it keeps a backup of your missions as they were, and that **original backup is never deleted**. To get it back: *Restore missions* → the green row marked **Original**, at the end of the list → confirm.
 
 ---
 
 ## ✨ Features
 
 **🔒 Safe**
-- Automatic missions backup before every change (keeps 50). The **original backup** 🔒, from before the first use, is kept **forever**.
+- Automatic missions backup before every change (keeps 100 per save). The **original backup** 🔒, from before the first use, is kept **forever**.
 - **Full save backup** (keeps 5), **required** before the first change, with an optional name. The first time, it offers to back up **every save on the PC** at once.
-- **Go back missions** tested in the game: the chosen missions return exactly to the state of a brand-new character, the file size never changes and every other mission stays byte for byte the same.
+- **Emergency Button**: an automatic copy of the whole save on first use and on every new version of the program (keeps 20). It is in *Settings*.
+- **Rewind story missions** tested in the game: the chosen missions return exactly to the state of a brand-new character, the file size never changes and every other mission stays byte for byte the same.
 - Writes to a temporary file, re-reads it and checks everything before replacing the real file. Changes nothing while the game is open.
 - **Check before you start**: finds what could get in the way (the game, Steam, Epic, OneDrive, Google Drive, Dropbox, cloud folders, read-only files) and offers buttons like *Close Steam* or *Fix*. It never closes anything on its own or by force.
 
 **🧭 Simple**
 - Steps bar at the top, map list with search and filter, map panel with photo and badge, a timeline to go back missions.
 - A clear confirmation before every change and a **Done!** screen with what to do next.
-- Illustrated tutorials: *How to use*, *Reset everything × Go back missions* and *How to undo*.
+- **Guided tutorial** that lights up each part of the window itself, plus *Which one?* and *How to undo*.
+- Maps that are still on their way show up in the list as **Coming soon** (for example, Goodnight Ranch).
 - An illustrated guide if Windows Defender's *Controlled folder access* blocks the program.
-- Opens a single window, even if you click the shortcut again.
+- Opens a single window, even if you click the shortcut again, and remembers where you left the window.
 
 **♿ For everyone**
 - Portuguese, English and Spanish · light and dark theme · *Default* or *Minimalist* appearance.
-- Accessibility: text at 100/125/150%, **5 color-blindness modes** (Protan, Deutan, Tritan, Achromatopsia), high contrast, reduced animations and a simple font. Warnings always have an icon and text, never color alone.
+- Accessibility: text at 100/115/125/150%, **4 color-blindness modes** (Protan, Deutan, Tritan, Achromatopsia), high contrast, reduced animations and a simple font. Warnings always have an icon and text, never color alone.
 - Fun messages (can be turned off) and a few hidden rare finds. 🥚
 
 **🔔 Always up to date**
-- Checks for a new version every time it opens and **updates itself** with one click (downloads only from this GitHub and checks the file).
+The app tells you when a new version is available.
 
 **🧾 Transparent**
 - Free and open source (MIT).
@@ -152,9 +155,15 @@ At the bottom of the window there is the **Need to undo?** box, always available
 
 ## 🖼️ Screenshots
 
-| Confirmation before going back | "How to use" tutorial |
-|:---:|:---:|
-| <img src="imagens/confirmar_en.png" width="420"> | <img src="imagens/tutorial_en.png" width="380"> |
+<div align="center">
+
+**Confirmation before going back**<br>
+<img src="imagens/confirmar_en.png" alt="Confirmation before rewinding missions" width="520">
+
+**The guided tutorial points to each part of the window itself**<br>
+<img src="imagens/tutorial_en.png" alt="Guided tutorial" width="820">
+
+</div>
 
 ---
 
@@ -163,7 +172,7 @@ At the bottom of the window there is the **Need to undo?** box, always available
 <details>
 <summary><b>Installer or portable: which one?</b></summary>
 
-Either one: it is the same program. The **installer** is handier (shortcuts in the Start menu and on the Desktop, and it uninstalls through Windows *Apps*). The **portable** one installs nothing: it is a folder you put wherever you want and delete whenever you want. Both update themselves and use the same backups and settings, so you can switch anytime.
+The **installer** is easier to update and creates shortcuts. The **portable** edition is ready after extraction. Both share backups and settings.
 </details>
 
 <details>
@@ -181,13 +190,13 @@ Yes. A missions backup is made automatically before every change. Use **Restore 
 <details>
 <summary><b>Where are the backups?</b></summary>
 
-In `Documents\BKP_Saves_COTW_Mission_Rewind` (a hidden folder), separated by account: `Backups_MISSIONS` (up to 50, plus the original 🔒 kept forever) and `Backups_SAVE` (up to 5; the oldest one stays protected for up to 2 days and the newest is never deleted). The **Backups folder** link opens it.
+In `Documents\BKP_Saves_COTW_Mission_Rewind`, each platform has a folder per save. `Backups_MISSIONS` keeps up to 100 copies per save, in `Single_Reserve` and `Multi_Reserve`. `Backups_FULL` keeps up to 5 full copies per save. The protected backup appears at the bottom. **Settings → Open backup folders** opens the main folder.
 </details>
 
 <details>
-<summary><b>Does it work with the Epic Games version?</b></summary>
+<summary><b>Does it work with Epic Games and the Microsoft Store?</b></summary>
 
-It should: the program also finds Epic saves and reminds you to open the game through Epic afterwards. So far it has been tested mostly on Steam, so feedback from Epic players is very welcome.
+Epic: yes, the program finds Epic saves and reminds you to open the game through Epic afterwards, but it has been tested less than Steam. Microsoft Store: still in testing. The program shows a warning and asks for a full backup before the first change. Feedback from players on these platforms is very welcome.
 </details>
 
 <details>
@@ -203,7 +212,7 @@ Only to: ask this GitHub page which is the latest version (every time it opens);
 </details>
 
 <details>
-<summary><b>Will going back missions give me XP and money again?</b></summary>
+<summary><b>Will rewinding story missions give me XP and money again?</b></summary>
 
 Probably yes: the game treats those missions as not done, so replaying them may reward you again. The program does not change your current level, XP or money.
 </details>
@@ -213,7 +222,7 @@ Probably yes: the game treats those missions as not done, so replaying them may 
 
 `missions_missiondata_adf` is a 32-byte `SAVE`/`COMP` header followed by a zlib stream holding an Avalanche ADF file. Its root, `MissionManager_1`, has a hash table `Campaigns` keyed by **map id** (the same numbers as the `animal_population_N` files). Resetting a map removes that map's entry from the table (unlinking it from its bucket chain and returning it to the free list), so only about 6 bytes change. The game recreates the map's missions from scratch the next time you enter it, exactly as for a map you have never visited. Every result is re-opened and compared byte by byte against the expected content before the real file is replaced.
 
-**Going back missions:** each mission is a tree of `MissionSaveData_1` records (state + an annotations hash table). The program ships only **numbers** — the mission order and dependencies and the initial state of every record, captured from a brand-new character — and restores the chosen mission and everything that depends on it to that initial state, emptying the annotation tables in place. The file size never changes, and the game itself starts the mission you restart at. Before writing, it checks that the mission's record tree in your save matches the template exactly; if a game update changed it, the mission is refused. Mission names are read at runtime from the game's own string table on your PC.
+**Rewind story missions:** each mission is a tree of `MissionSaveData_1` records (state + an annotations hash table). The program ships only **numbers** — the mission order and dependencies and the initial state of every record, captured from a brand-new character — and restores the chosen mission and everything that depends on it to that initial state, emptying the annotation tables in place. The file size never changes, and the game itself starts the mission you restart at. Before writing, it checks that the mission's record tree in your save matches the template exactly; if a game update changed it, the mission is refused. Mission names are read at runtime from the game's own string table on your PC.
 </details>
 
 <details>
@@ -229,7 +238,7 @@ py -3 -m venv .venv
 powershell -ExecutionPolicy Bypass -File gerar_exe.ps1
 ```
 
-The tests generate synthetic saves on the fly, so no real save is needed. `gerar_exe.ps1` builds the `.exe`, the `.zip` and, if [Inno Setup 6](https://jrsoftware.org/isinfo.php) is installed, the installer. Releases are built by GitHub Actions (`.github/workflows/release.yml`) when a release is published.
+Tests use synthetic saves. In GitHub Actions, **Build release packages** builds one executable for the portable ZIP and the installer. Check both files and SHA256SUMS before attaching them to the release.
 </details>
 
 ---

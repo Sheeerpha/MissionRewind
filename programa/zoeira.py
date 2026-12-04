@@ -4,14 +4,16 @@ Os textos ficam em mensagens.py. Aqui só se decide QUAL mensagem sai em cada mo
 - cada grupo é um baralho embaralhado; nada repete até todas do grupo terem saído
   (o que sobrou de cada baralho fica no config.json, para valer entre uma abertura e outra);
 - piadas saem mais ou menos 1 a cada 2 vezes que o momento acontece; o que informa sai sempre;
-- achados raros (memes dos amigos): raros de verdade (~1 a cada 16 chances), no máximo UM por
-  abertura, e só os que a pessoa ainda não achou (depois de achar todos, podem voltar);
+- achados raros: sem sorte. Quem faz a ação ganha, no máximo TRÊS por abertura (R18 e R17 têm
+  preferência, depois o menor número). Os que não couberem ficam para outra abertura;
+- piadas soltas: pelo menos 45 s entre uma e outra, no máximo 5 por abertura;
 - quantidade de mapas marcados: uma mensagem por faixa (2–5, 6–10, todos), uma vez por abertura;
 - mapa escolhido: uma mensagem por abertura;
 - zoeira desligada: somem as piadas, os recados de amigos e os achados raros.
 """
 import datetime
 import random
+import time
 
 import idiomas
 import mensagens as M
@@ -24,12 +26,23 @@ MAPA_DAS_MENSAGENS = {
     14: ('G37', 'G38', 'G39'), 16: ('G40', 'G41', 'G42'), 17: ('G43', 'G44', 'G45'), 18: ('G46', 'G47', 'G48'),
     19: ('G49', 'G50', 'G51'), 20: ('G52', 'G53', 'G54'), 21: ('G55', 'G56', 'G57'),
 }
-MAPAS_URSO_NEGRO = {1, 9, 12, 14, 19}             # Layton, Silver Ridge, Mississippi, New England, Askiy
 MAPAS_CAUDA_BRANCA = {1, 11, 12, 13, 14, 19, 21}  # veado-de-cauda-branca
-RAROS_DO_MAPA = {12: ('R03',), 20: ('R06',), 2: ('R07',)}
+RAROS_DO_MAPA = {1: ('R01',), 9: ('R02',), 12: ('R03',), 20: ('R06',), 2: ('R07',)}
+LIMITE_ACHADOS = 3           # achados novos por abertura
+INTERVALO_PIADAS = 45        # segundos entre duas piadas soltas
+LIMITE_PIADAS = 5            # piadas soltas por abertura
+DUPLAS = {'F01': 'F01b', 'E06': 'E06b', 'H08': 'H08b', 'H11': 'H11b'}     # mensagem -> a que completa
+
+
+def achados_do_mapa(chave):
+    return RAROS_DO_MAPA.get(chave, ()) + (('R04',) if chave in MAPAS_CAUDA_BRANCA else ())
+
+
+def _ordem_dos_achados(codigo):
+    return {'R18': -2, 'R17': -1}.get(codigo, int(codigo[1:]))
+
 
 CHANCE_PIADA = 0.5
-CHANCE_RARO = 0.06
 ABERTURAS_DO_CANAL = 3      # recado do canal: 1 a cada 3 aberturas
 FECHAR_COMPLETA = 3          # janela ao fechar: completa nas 3 primeiras vezes...
 FECHAR_DEPOIS = 5            # ...e depois 1 a cada 5
@@ -67,11 +80,15 @@ def anotar_achado(codigo):
     return True
 
 
+IMPORTANTES = ('C06', 'E08', 'F07', 'S02')     # avisos: borda laranja, e terminam antes do próximo recado
+
+
 class Fala:
     """Uma mensagem escolhida: código, texto pronto e o jeito do balão ('comum', 'dica' ou 'raro')."""
 
     def __init__(self, codigo, texto, estilo):
         self.codigo, self.texto, self.estilo = codigo, texto, estilo
+        self.importante = codigo in IMPORTANTES
 
     def __repr__(self):
         return f'Fala({self.codigo!r}, {self.estilo!r})'
@@ -82,10 +99,11 @@ class Zoeira:
 
     def __init__(self, sorte=None):
         self.sorte = sorte or random.Random()
-        self.ultimo_raro = False
         self.ultimo_mapa = None
         self.arrastes = 0
-        self.raro_nesta_abertura = False
+        self.achados_hoje = []      # achados novos desta abertura
+        self.piadas = 0
+        self.ultima_piada = None
         self.ditos = set()          # momentos que só falam uma vez por abertura
         cfg = idiomas.ler_config()
         self.baralhos = {k: list(v) for k, v in (cfg.get('baralhos') or {}).items()}
@@ -120,55 +138,91 @@ class Zoeira:
             return None
         if estilo is None:
             estilo = {'D': 'dica'}.get(M.tipo(codigo), 'raro' if codigo.startswith('R') else 'comum')
-        if estilo == 'raro':
-            self.ultimo_raro = True
-        elif estilo != 'fixo':
-            self.ultimo_raro = False
-        return Fala(codigo, texto, estilo)
+        fala = Fala(codigo, texto, estilo)
+        if ligada() and codigo in DUPLAS:
+            fala.depois = self.fala(DUPLAS[codigo], estilo, **campos)
+        return fala
 
-    def _piada(self, baralho, codigos, raros=(), sempre=False, **campos):
-        """Piada do momento (ou um achado raro no lugar dela). Sem zoeira: nada."""
+    def _piada(self, baralho, codigos, sempre=False, **campos):
+        """Piada do momento. Sem zoeira: nada."""
         if not ligada():
             return None
-        raro = self._raro(raros, **campos)
-        if raro is not None:
-            return raro
         if not sempre and not self.acaso(CHANCE_PIADA):
             return None
         carta = self.tirar(baralho, codigos)
         return self.fala(carta, **campos) if carta else None
 
-    def _novos(self, codigos):
-        """Dos achados possíveis agora, os que a pessoa ainda não achou (achou todos: qualquer um)."""
-        ja = set(achados())
-        if ja >= set(TODOS_RAROS):
-            return list(codigos)
-        return [c for c in codigos if c not in ja]
+    def achar(self, *codigos):
+        """A ação da pessoa pode dar estes achados: devolve a mensagem com os novos (ou None).
 
-    def _raro(self, codigos, chance=None, **campos):
-        """Um achado raro (por acaso): no máximo um por abertura, nunca um já achado."""
-        if not codigos or not ligada() or self.ultimo_raro or self.raro_nesta_abertura:
+        No máximo LIMITE_ACHADOS por abertura. O que não couber continua escondido, para outra abertura."""
+        if not ligada():
             return None
-        novos = self._novos(codigos)
-        if not novos or not self.acaso(CHANCE_RARO if chance is None else chance):
+        ja = set(achados())
+        novos = sorted({c for c in codigos if c in TODOS_RAROS and c not in ja}, key=_ordem_dos_achados)
+        if not novos:
             return None
-        fala = self.fala(self.sorte.choice(novos), 'raro', **campos)
-        if fala is not None:
-            self.raro_nesta_abertura = True
+        sobra = LIMITE_ACHADOS - len(self.achados_hoje)
+        if sobra <= 0:
+            # uma vez por abertura (antes repetia a cada clique)
+            return Fala('Q07', self.texto('Q07'), 'comum') if self.uma_vez('Q07') else None
+        entregues = novos[:sobra]
+        for c in entregues:
+            anotar_achado(c)
+            self.achados_hoje.append(c)
+        textos = [self.texto(c) for c in entregues]
+        if len(self.achados_hoje) >= LIMITE_ACHADOS:
+            fim = self.texto('Q06')
+            if fim:
+                textos.append(fim)
+        fala = Fala(entregues[0], '\n\n'.join(textos), 'raro')
+        fala.codigos = entregues
         return fala
 
-    def _segredo(self, codigo):
-        """Achado de uma ação escondida (3 cliques rápidos, daltonismo): sempre na 1ª vez, depois nunca
-        mais (até achar todos)."""
-        if not ligada() or not self._novos((codigo,)):
-            return None
-        return self.fala(codigo, 'raro')
+    def piada_liberada(self, fala, agora=None):
+        """Piada solta respeita o intervalo e o limite por abertura. O resto passa sempre."""
+        if fala.estilo != 'comum' or M.MSG.get(fala.codigo, ('I',))[0] != 'P' or fala.codigo[0] in 'KLP':
+            return True
+        agora = time.monotonic() if agora is None else agora
+        if self.piadas >= LIMITE_PIADAS or (self.ultima_piada is not None
+                                            and agora - self.ultima_piada < INTERVALO_PIADAS):
+            return False
+        self.piadas += 1
+        self.ultima_piada = agora
+        return True
 
     def uma_vez(self, momento):
         if momento in self.ditos:
             return False
         self.ditos.add(momento)
         return True
+
+    def descansou(self, codigo, dono='', dias=15):
+        """False se este recado já foi dito há menos de 'dias' (dias=None: só uma vez na vida)."""
+        quando = (idiomas.ler_config().get('recados_ditos') or {}).get(f'{codigo}|{dono}')
+        if not quando:
+            return True
+        if dias is None:
+            return False
+        try:
+            return (datetime.date.today() - datetime.date.fromisoformat(quando)).days >= dias
+        except (TypeError, ValueError):
+            return True
+
+    def anotar_dito(self, codigo, dono=''):
+        ditos = dict(idiomas.ler_config().get('recados_ditos') or {})
+        ditos[f'{codigo}|{dono}'] = datetime.date.today().isoformat()
+        try:
+            idiomas.salvar_config(recados_ditos=ditos)
+        except Exception:
+            pass
+
+    def _descansada(self, baralho, codigos, dias, dono='', **campos):
+        """Piada que só volta depois de 'dias'."""
+        fala = self._piada(baralho, [c for c in codigos if self.descansou(c, dono, dias)], **campos)
+        if fala is not None:
+            self.anotar_dito(fala.codigo, dono)
+        return fala
 
     def texto(self, codigo, **campos):
         """Texto fixo de um lugar da janela (no idioma e com a zoeira certa)."""
@@ -227,7 +281,7 @@ class Zoeira:
     def verificacao_resolvida(self):
         return self._piada('resolvido', ('D14', 'D15'), sempre=True)
 
-    def save_confirmado(self, nivel=None, dinheiro=None, dinheiro_texto=''):
+    def save_confirmado(self, nivel=None, dinheiro=None, dinheiro_texto='', dono=''):
         codigos = []
         if nivel == 60:
             codigos.append('E02')
@@ -240,19 +294,19 @@ class Zoeira:
                 codigos.append('E01')
             elif dinheiro < 5_000:
                 codigos.append('E05')
-        return self._piada('save', codigos, nivel=nivel, dinheiro=dinheiro_texto)
+        return self._descansada('save', codigos, 15, dono, nivel=nivel, dinheiro=dinheiro_texto)
 
     def trocou_save(self):
         return self._piada('trocou', ('E06',))
 
     def duas_plataformas(self):
-        return self._piada('plataformas', ('E08',), sempre=True)
+        return self._descansada('plataformas', ('E08',), None, sempre=True)
 
     def pasta_manual(self):
         return self._piada('manual', ('E09',), sempre=True)
 
     def muitos_saves(self, n):
-        return self._piada('muitos', ('E11',), n=n)
+        return self._descansada('muitos', ('E11',), 15, n=n)
 
     def backup_feito(self, tamanho='', apelido='', passou_do_limite=False):
         if passou_do_limite:
@@ -260,7 +314,7 @@ class Zoeira:
         codigos = ['F01', 'F02', 'F03', 'F04']
         if apelido:
             codigos = ['F05']
-        raro = self._raro(('R13',))
+        raro = self.achar('R13')
         if raro is not None:
             return raro
         carta = self.tirar('backup', codigos)
@@ -269,30 +323,22 @@ class Zoeira:
     def backup_velho(self, dias):
         return self._piada('velho', ('F07',), sempre=True, dias=dias)
 
-    def backup_de_todos(self, n):
-        return self.fala('F09', n=n)
-
     def mapa_escolhido(self, chave, zerado=False, resetado=False, completa=False):
         if resetado:
             return None   # H02 aparece no painel
         if completa:     # história completa: uma vez por abertura, com variações
             if not self.uma_vez('completa'):
                 return None
-            return self._piada('completa', ('H03', 'H13', 'H14', 'H15'), sempre=True)
+            return self._descansada('completa', ('H03', 'H13', 'H14', 'H15'), 15, sempre=True)
         if chave == self.ultimo_mapa or not self.uma_vez('um_mapa'):
             return None        # uma mensagem de mapa por abertura (senão é balão a cada clique)
         self.ultimo_mapa = chave
-        raros = ['R08', 'R09'] + list(RAROS_DO_MAPA.get(chave, ()))
-        if chave in MAPAS_URSO_NEGRO:
-            raros += ['R01', 'R02']
-        if chave in MAPAS_CAUDA_BRANCA:
-            raros.append('R04')
-        return self._piada('mapa_%s' % chave, MAPA_DAS_MENSAGENS.get(chave, ()), raros, sempre=True)
+        return self._piada('mapa_%s' % chave, MAPA_DAS_MENSAGENS.get(chave, ()), sempre=True)
 
     def mapa_zerado_marcado(self):
         if not self.uma_vez('zerado'):
             return None
-        return self._piada('zerado', ('H01',), ('R05',))
+        return self._piada('zerado', ('H01',))
 
     @staticmethod
     def faixa_de_mapas(n, total):
@@ -310,14 +356,13 @@ class Zoeira:
         if faixa != 'todos':
             if completas > 6 and self.uma_vez('completas_7'):
                 self.ditos.add('completas_3')
-                return self._piada('completas_7', ('H17',), sempre=True, c=completas)
+                return self._descansada('completas_7', ('H17',), 7, sempre=True, c=completas)
             if completas > 2 and self.uma_vez('completas_3'):
-                return self._piada('completas_3', ('H16',), sempre=True, c=completas)
+                return self._descansada('completas_3', ('H16',), 7, sempre=True, c=completas)
         codigo = {'2-5': 'H08', '6-10': 'H09', '11+': 'H12', 'todos': 'H10'}.get(faixa)
         if codigo is None or not self.uma_vez('faixa_%s' % faixa):
             return None
-        raros = ('R12',) if faixa != '2-5' else ()
-        return self._piada('marcados_' + str(faixa), (codigo,), raros, sempre=True, n=n)
+        return self._descansada('marcados_' + str(faixa), (codigo,), 7, sempre=True, n=n)
 
     def desmarcou_todos(self):
         return self._piada('desmarcou', ('H11',))
@@ -342,16 +387,6 @@ class Zoeira:
             return self._piada('arraste', ('I10',), sempre=True)
         return None
 
-    def botao_principal(self, modo):
-        """Ao clicar em Resetar/Voltar: às vezes um achado raro."""
-        return self._raro(('R10',) if modo == 'resetar' else ('R11',))
-
-    def cliques_rapidos(self):
-        return self._segredo('R14')
-
-    def onedrive(self):
-        return self._raro(('R15',), chance=CHANCE_RARO * 4)
-
     def restaurou(self, completo=False):
         if completo:
             return self.fala('K06')
@@ -361,17 +396,13 @@ class Zoeira:
     def configuracao(self, codigo):
         return self.fala(codigo)
 
-    def daltonismo_ligado(self):
-        return self._segredo('R16')
-
     def daltonismo_mudou(self, tipo, nome):
         """Trocou o tipo de daltonismo: na 1ª vez o achado raro (R16); depois, sempre o recado que explica."""
         if tipo in (None, 'nenhum'):
             return self.fala('L17')
-        if 'R16' not in achados():           # 1ª vez: o achado raro
-            raro = self.daltonismo_ligado()
-            if raro is not None:
-                return raro
+        raro = self.achar('R16')
+        if raro is not None and raro.estilo == 'raro':
+            return raro
         return self.fala('L16', tipo=nome)
 
 

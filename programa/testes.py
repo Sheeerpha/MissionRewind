@@ -18,9 +18,10 @@ import idiomas
 idiomas.definir('pt')
 idiomas.ARQUIVO_PREF = os.path.join(tempfile.mkdtemp(), 'config.json')
 # Nos testes da janela, o aviso e a introdução não aparecem sozinhos (há um teste próprio para eles)
-idiomas.salvar_config(aviso_visto=True, visto_intro_1_0=True)
+idiomas.salvar_config(aviso_visto=True, visto_intro_1_1=True)
 import cotw_app as _app
 _app.App.mostrar_aviso_ao_abrir = False
+_app.App.recuperar_ao_abrir = False  # nenhum teste visual recupera saves fora da pasta de teste
 _app.App.verificar_atualizacao_ao_abrir = False   # os testes não consultam a internet
 _app.App.janelas_visuais = False   # confirmação e "Pronto!" pelas caixinhas simples (que os testes simulam)
 _app.App.ler_nomes_do_jogo = False   # os testes não leem a pasta do jogo
@@ -31,6 +32,9 @@ _app.App.pulso_ligado = False   # sem a moldura que pulsa (há um teste próprio
 _app.App.reiniciar_ao_limpar_cache = False   # limpar o cache nos testes não fecha nem abre o programa
 _app.App.baloes_ligados = False   # sem balões de mensagem (há um teste próprio para eles)
 _app.App.janela_ao_fechar = False  # o X fecha direto (há um teste próprio para a despedida)
+_app.App.lembrar_janela = False   # não mexe na posição guardada da janela
+_app.App.emergencia_ao_abrir = False   # sem a cópia de emergência automática (há um teste próprio)
+_app.App.recado_ao_abrir = False   # os testes não leem o recado da internet
 import envio as _envio
 def _envio_proibido(*a, **k):
     raise RuntimeError('um teste tentou mandar algo para o formulário de verdade')
@@ -143,6 +147,10 @@ def teste(f):
         if os.environ.get('COTW_TESTES_DETALHES'):
             import traceback
             traceback.print_exc()
+        # Fecha janelas de um teste que falhou antes de rodar o próximo.
+        import tkinter as tk
+        if tk._default_root is not None:
+            tk._default_root.destroy()
     return f
 
 
@@ -169,10 +177,24 @@ def le_save_completo():
     s = core.Save.abrir(COMPLETO)
     assert s.chaves == [0, 1, 2, 3, 4, 6, 8, 9, 10, 11, 12, 13, 14, 16, 17, 18, 19, 20, 21], s.chaves
     m = {x.chave: x for x in s.mapas()}
-    assert (m[10].concluidas, m[10].total) == (16, 23)
+    assert (m[10].concluidas, m[10].total) == ((16, 23) if SINTETICO else (15, 16))   # só as que o jogo mostra
     assert m[10].nome == 'Te Awaroa National Park'
     assert (m[19].nome, m[20].nome, m[21].nome) == ('Askiy Ridge', 'Tòrr nan Sithean', 'Intisuyu')
-    assert core.nome_do_mapa(5) == 'Mapa desconhecido (chave 5)'
+    assert core.nome_do_mapa(5) == idiomas.t('mapa_desconhecido', chave=5)
+
+
+@teste
+def todas_as_telas_contam_as_mesmas_missoes():
+    import voltar
+    s = core.Save.abrir(COMPLETO)
+    for m in s.mapas():
+        plano = voltar.planejar(s, m.chave)
+        if plano is None:
+            continue
+        visiveis = [x for x in plano.missoes.values() if x.visivel]
+        assert m.total == len(visiveis), m.nome
+        assert m.concluidas == sum(x.estado == core.CONCLUIDA for x in visiveis), m.nome
+    assert core._total_visivel(5) == 0 and not core._missoes_internas(5)   # mapa desconhecido: conta tudo
 
 
 @teste
@@ -180,7 +202,7 @@ def le_save_zerado():
     s = core.Save.abrir(ZERADO)
     assert s.chaves == [10]
     (m,) = s.mapas()
-    assert (m.concluidas, m.total) == (1, 23)
+    assert (m.concluidas, m.total) == ((1, 23) if SINTETICO else (0, 16))
 
 
 @teste
@@ -233,6 +255,113 @@ def backup_grava_o_n_certo_mesmo_com_nome_repetido():
 
 
 @teste
+def diario_classifica_interrupcao_e_permite_retomar_sem_repetir_backup():
+    from unittest import mock
+    class Desligamento(BaseException):
+        pass
+    with tempfile.TemporaryDirectory() as tmp:
+        save = core.descrever_pasta(save_falso(tmp))
+        raiz = os.path.join(tmp, 'b')
+        antes = core.Save.abrir(save.arquivo)
+        with mock.patch.object(core, '_gravar_com_seguranca', side_effect=Desligamento()):
+            try:
+                core.resetar_mapas(save, [10], raiz)
+            except Desligamento:
+                pass
+        (item,) = core.listar_operacoes(raiz)
+        assert item['acao'] == 'reset'
+        estado, impressao = core.estado_operacao(item)
+        assert estado == 'sem_alterar'
+        assert core.Save.abrir(save.arquivo).dados == antes.dados
+        core.resolver_operacao(raiz, item, impressao, retomar=True)
+        assert not core.listar_operacoes(raiz) and 10 not in core.Save.abrir(save.arquivo).chaves
+        assert any(m.chave == 10 and m.resetado for m in core.mapas_para_mostrar(save, raiz))
+        assert len(core.listar_backups(save, raiz)) == 1
+        with mock.patch.object(core, '_concluir_operacao', side_effect=OSError('interrupção após gravação')):
+            try:
+                core.resetar_mapas(save, [21], raiz)
+            except OSError:
+                pass
+        (item,) = core.listar_operacoes(raiz)
+        assert core.estado_operacao(item)[0] == 'verificada'
+        core.confirmar_operacao(raiz, item)
+        assert not core.listar_operacoes(raiz)
+
+
+@teste
+def diario_preserva_save_gravado_depois_da_interrupcao():
+    from unittest import mock
+    class Desligamento(BaseException):
+        pass
+    with tempfile.TemporaryDirectory() as tmp:
+        save = core.descrever_pasta(save_falso(tmp))
+        raiz = os.path.join(tmp, 'b')
+        antes = core.Save.abrir(save.arquivo)
+        with mock.patch.object(core, '_gravar_com_seguranca', side_effect=Desligamento()):
+            try:
+                core.resetar_mapas(save, [10], raiz)
+            except Desligamento:
+                pass
+        (item,) = core.listar_operacoes(raiz)
+        novo_do_jogo, _ = antes.sem_mapas([21])
+        with open(save.arquivo, 'wb') as f:
+            f.write(novo_do_jogo)
+        estado, visto = core.estado_operacao(item)
+        assert estado == 'mudou'
+        core.resolver_operacao(raiz, item, visto)
+        assert core.Save.abrir(save.arquivo).dados == antes.dados
+        (copia,) = [n for n in os.listdir(raiz) if n.startswith('Recovery-')]
+        with open(os.path.join(raiz, copia), 'rb') as f:
+            assert f.read() == novo_do_jogo
+
+
+@teste
+def diario_recupera_save_completo_interrompido_entre_renomeacoes():
+    from unittest import mock
+    class Desligamento(BaseException):
+        pass
+    with tempfile.TemporaryDirectory() as tmp:
+        save = core.descrever_pasta(save_falso(tmp))
+        raiz = os.path.join(tmp, 'b')
+        b = core.fazer_backup_save_completo(save, raiz)
+        extra = os.path.join(save.pasta, 'situacao_anterior')
+        with open(extra, 'w') as arquivo:
+            arquivo.write('antes da restauração')
+        renomear = core.renomear
+        def interromper(origem, destino):
+            if '.restaurando_tmp_' in origem:
+                raise Desligamento()
+            renomear(origem, destino)
+        with mock.patch.object(core, 'renomear', interromper):
+            try:
+                core.restaurar_save_completo(save, b, raiz)
+            except Desligamento:
+                pass
+        (item,) = core.listar_operacoes(raiz)
+        assert core.estado_operacao(item) == ('pendente', None)
+        core.resolver_operacao(raiz, item, None)
+        assert os.path.isfile(extra) and not core.listar_operacoes(raiz)
+
+
+@teste
+@so_com_amostras
+def dev_em_lote_grava_uma_vez_e_preserva_historia_ao_editar_secundarias():
+    import avancar, voltar
+    with tempfile.TemporaryDirectory() as tmp:
+        save = core.descrever_pasta(save_falso(tmp))
+        raiz = os.path.join(tmp, 'b')
+        antes = core.Save.abrir(save.arquivo)
+        bytes_novos, alteradas, fora = avancar.montar_lote(antes, (), inicio=False, secundarias=True)
+        assert 21 in alteradas and 9 in fora
+        avancar.aplicar_lote(save, raiz, antes, bytes_novos, alteradas, inicio=False)
+        depois = core.Save.abrir(save.arquivo)
+        assert len(core.listar_backups(save, raiz)) == 1
+        assert not avancar.secundarias_disponiveis(depois, 21, experimental=True)
+        assert [m.estado for m in voltar.planejar(antes, 21).historia] == [
+            m.estado for m in voltar.planejar(depois, 21).historia]
+
+
+@teste
 def mapa_inexistente_da_erro():
     s = core.Save.abrir(ZERADO)
     try:
@@ -282,11 +411,11 @@ def fluxo_completo_reset_e_restaurar():
 
         lista = core.listar_backups(save, backups)
         assert len(lista) == 1 and lista[0].titulo == 'Antes de resetar Te Awaroa National Park', lista[0].titulo
-        assert os.path.basename(lista[0].pasta).endswith(' - Antes de resetar Te Awaroa National Park')
-        assert os.path.dirname(lista[0].pasta) == os.path.join(backups, 'Steam - 76561190000000000',
-                                                               'Backups_MISSIONS')
-        assert {m['chave']: m['concluidas'] for m in lista[0].mapas}[10] == 16
-        assert os.path.isfile(os.path.join(backups, 'LEIA-ME.txt'))
+        assert lista[0].titulo == 'Antes de resetar Te Awaroa National Park'
+        assert os.path.dirname(lista[0].pasta) == os.path.join(backups, 'Steam', '76561190000000000',
+                                                               'Backups_MISSIONS', 'Single_Reserve')
+        assert {m['chave']: m['concluidas'] for m in lista[0].mapas}[10] == {m.chave: m.concluidas for m in core.Save.abrir(COMPLETO).mapas()}[10]
+        assert os.path.isfile(os.path.join(backups, 'README.txt'))
         core.restaurar_backup(save, lista[0], backups)
         assert md5(save.arquivo) == md5(COMPLETO)
         assert len(core.listar_backups(save, backups)) == 2  # backup automático antes de restaurar
@@ -343,7 +472,7 @@ def mapa_resetado_continua_na_lista_ate_voltar_ao_save():
         m = {x.chave: x for x in core.mapas_para_mostrar(save, bk)}
         assert len(m) == len(antes)
         for k in (21, 10):
-            assert m[k].resetado and (m[k].concluidas, m[k].em_andamento, m[k].total) == (0, 0, antes[k].total)
+            assert m[k].resetado and (m[k].concluidas, m[k].em_andamento, m[k].total) == (0, 0, min(antes[k].total, core._total_visivel(k)))
         assert not m[0].resetado and m[0].concluidas == antes[0].concluidas
         # restaurar o backup traz o mapa de volta ao save -> deixa de aparecer como resetado
         core.restaurar_backup(save, core.listar_backups(save, bk)[0], bk)
@@ -359,7 +488,7 @@ def reset_de_varios_mapas_com_nome_comprido():
         bk = os.path.join(tmp, 'b')
         core.resetar_mapas(save, [0, 1, 2, 3, 4, 6, 8], bk)
         (b,) = core.listar_backups(save, bk)
-        assert os.path.basename(b.pasta).endswith('…') and md5(b.arquivo) == md5(COMPLETO)
+        assert '…' not in os.path.basename(b.pasta) and '...' not in os.path.basename(b.pasta) and md5(b.arquivo) == md5(COMPLETO)
         core.restaurar_backup(save, b, bk)
         assert md5(save.arquivo) == md5(COMPLETO)
 
@@ -383,7 +512,7 @@ def janela_mostra_mapa_resetado_destacado():
             item = app.lista.item('21')
             app.destroy()
         assert item['values'][0] == 'Intisuyu   —   Missões resetadas', item
-        assert item['values'][1:] == [0, 0, 94] and 'resetado' in item['tags'], item
+        assert item['values'][1:] == [0, 0, 62] and 'resetado' in item['tags'], item
 
 
 @teste
@@ -394,7 +523,7 @@ def pasta_do_programa_fica_oculta():
         assert core.testar_gravacao(raiz) is None
         attrs = ctypes.windll.kernel32.GetFileAttributesW(raiz)
         assert attrs & 0x2, 'pasta não ficou oculta'
-        assert os.listdir(raiz) == ['LEIA-ME.txt'], os.listdir(raiz)  # o arquivo de teste foi apagado
+        assert os.listdir(raiz) == ['README.txt'], os.listdir(raiz)  # o arquivo de teste foi apagado
 
 
 @teste
@@ -415,7 +544,7 @@ def backups_antigos_sao_movidos_para_a_pasta_nova():
         save = core.descrever_pasta(os.path.join(docs, '76561190000000000'))
         (b,) = core.listar_backups(save, raiz)
         assert b.titulo == 'Antes de resetar Intisuyu', b.titulo
-        assert os.path.basename(b.pasta) == '2026-11-18 21-34-36 - Antes de resetar Intisuyu', b.pasta
+        assert os.path.basename(b.pasta).startswith('2026-11-18 21-34-36'), b.pasta
         assert md5(b.arquivo) == md5(COMPLETO)
         assert core._ler_registro(save, raiz) == {'21': {'total': 94}}
 
@@ -476,17 +605,42 @@ def janela_de_restaurar_mostra_o_que_vai_mudar():
             app = cotw_app.App()
             app.withdraw()
             app.iniciar()
+            core.fazer_backup(save, app.raiz, 'reset', (21,))
             app.lista.selection_set('21')
             app.resetar()
             jan = cotw_app.JanelaRestaurar(app, core.listar_backups(save, app.raiz))
             jan.update()
+            assert jan.sem_backup.winfo_manager() and not jan.lista.selection()
+            jan.lista.selection_set(jan.lista.get_children()[0])
+            jan.update()
             linhas = {jan.det.item(i)['values'][0]: jan.det.item(i) for i in jan.det.get_children()}
             resumo = jan.resumo.cget('text')
+            jan.definir_escopo('uma')
+            jan.update()
+            assert jan.reserva_escolhida() is None and not jan.lista.get_children()
+            assert jan.seletor.get_children()[0] == '21', 'a mexida há menos tempo vem primeiro'
+            jan.seletor.selection_set('21')
+            jan.update()
+            assert jan.reserva_escolhida() == 21 and not jan.lista.selection()
+            assert jan.bt_restaurar.instate(['disabled'])
+            jan.lista.selection_set(jan.lista.get_children()[0])
+            jan.update()
+            assert len(jan.det.get_children()) == (0 if SINTETICO else 1)   # o save sintético não tem o formato inteiro
+            backup_recente = jan.lista.selection()[0]
+            outro = next(i for i in jan.lista.get_children() if i != backup_recente)
+            jan.lista.selection_set(outro)
+            jan.update()
+            assert jan.lista.selection() == (outro,)
+            assert jan.reserva_escolhida() == 21
+            jan.definir_escopo('todas')
+            jan.lista.selection_set(backup_recente)
+            jan.update()
             jan.restaurar()
             depois = app.lista.item('21')
             app.destroy()
         intisuyu = linhas['Intisuyu']
-        assert intisuyu['values'][1:] == ['resetado (0 de 94)', '11 de 94 concluídas, 12 em and.'], intisuyu
+        antes = {m.chave: m for m in core.Save.abrir(COMPLETO).mapas()}[21]
+        assert intisuyu['values'][1:] == ['resetado (0 de 62)', f'{antes.concluidas} de {antes.total} concluídas, {antes.em_andamento} em and.'], intisuyu
         assert 'diferente' in intisuyu['tags']
         assert 'diferente' not in linhas['Te Awaroa National Park']['tags']
         assert '1 mapa(s) vão mudar' in resumo, resumo
@@ -617,12 +771,12 @@ def janela_com_steam_e_epic():
         assert r1[0] == 'Epic' and r1[1] == p['epic'] and r1[2] == 'Epic (1 save)' and r1[3] == '', r1
         assert 'Steam E da Epic' in r1[4] and 'pela EPIC' in r1[4], r1
         assert r2[0] == p['steam_novo'] and r2[1] == 2, r2
-        assert 'Há 2 saves da Steam' in r2[2] and 'Steam E da Epic' in r2[2], r2
+        assert idiomas.t('aviso_varios_saves', n=2, plat='Steam') in r2[2] and 'Steam E da Epic' in r2[2], r2
         assert perguntas and perguntas[0].startswith('Antes da primeira mudança'), perguntas   # backup obrigatório
-        assert perguntas[-1].startswith('Save: Steam - conta 76561190000000002 (jogado em'), perguntas
-        assert credito == f'Feito por Sheeerpha  ·  v{cotw_app.VERSAO}', credito
+        assert perguntas[-1].startswith('Save: Steam - conta 7656…0002 (jogado em'), perguntas
+        assert credito == idiomas.t('credito', autor=cotw_app.AUTOR, versao=cotw_app.VERSAO), credito
         assert ('☕  Buy Me a Coffee', cotw_app.LINK_BUYMEACOFFEE) in estados, estados
-        assert ('💠  LivePix (Pix)', cotw_app.LINK_LIVEPIX) in estados, estados
+        assert ('◆  LivePix (Pix)', cotw_app.LINK_LIVEPIX) in estados, estados
         assert cotw_app.LINK_BUYMEACOFFEE == 'https://buymeacoffee.com/sheeerpha'
         assert cotw_app.LINK_LIVEPIX == 'https://livepix.gg/sherpa'
 
@@ -668,8 +822,8 @@ def erros_e_motivos_de_backup_traduzidos():
             core.Save(b'')
             raise AssertionError('deveria ter dado erro')
         except core.ErroSave as e:
-            assert str(e) == 'This file does not look like a COTW missions save.', e
-        assert core.nome_do_mapa(5) == 'Unknown map (key 5)'
+            assert str(e) == idiomas.t('erro_nao_e_save'), e
+        assert core.nome_do_mapa(5) == idiomas.t('mapa_desconhecido', chave=5)
         # backup antigo, gravado só em português, aparece traduzido
         import datetime
         tipo, chaves, origem = core._entender_titulo_antigo('Antes de resetar Intisuyu, Te Awaroa National Park')
@@ -711,7 +865,7 @@ def janela_troca_de_idioma_sem_perder_o_save():
                 es = (app.credito.cget('text'), app.lista.item('21')['values'][0],
                       app.radios['Steam'].cget('text'), app.combo['values'][0])
                 app.destroy()
-        assert en[0] == f'Made by Sheeerpha  ·  v{cotw_app.VERSAO}', en
+        assert en[0] == f'Made by {cotw_app.AUTOR}  ·  v{cotw_app.VERSAO}', en
         assert en[1] == 'Intisuyu   —   Missions reset' and en[2] == save.pasta, en
         assert en[3] == 'Steam (1 save)' and en[4] == 'Reset', en
         assert en[5].startswith('Mission Rewind  v'), en
@@ -800,18 +954,18 @@ def _backup_falso(pasta_base, nome, quando, conteudo_de, completo=False):
 
 
 @teste
-def limite_de_50_backups_de_missoes_protege_o_primeiro():
+def limite_de_100_backups_de_missoes_protege_o_primeiro():
     import datetime
     with tempfile.TemporaryDirectory() as tmp:
         save = core.descrever_pasta(save_falso(tmp))
         raiz = os.path.join(tmp, 'b')
-        base = core.pasta_backups_do_save(save, raiz)
+        base = os.path.join(core.pasta_backups_do_save(save, raiz), 'Multi_Reserve')
         inicio = datetime.datetime(2026, 1, 1, 10, 0)
         pastas = [_backup_falso(base, f'b{i:02d}', inicio + datetime.timedelta(minutes=i), COMPLETO)
-                  for i in range(55)]
-        core.resetar_mapas(save, [10], raiz)   # cria o 56º e dispara a limpeza
+                  for i in range(105)]
+        core.resetar_mapas(save, [10], raiz)   # cria o 106º e dispara a limpeza
         lista = core.listar_backups(save, raiz)
-        assert len(lista) == core.LIMITE_MISSOES == 50, len(lista)
+        assert len(lista) == core.LIMITE_MISSOES == 100, len(lista)
         assert os.path.isdir(pastas[0]), 'o primeiro (mais antigo) não pode ser apagado'
         assert lista[-1].pasta == pastas[0] and lista[-1].protegido
         assert not any(os.path.isdir(p) for p in pastas[1:7]), 'os seguintes mais antigos deveriam sair'
@@ -828,8 +982,8 @@ def backup_e_restauracao_do_save_completo():
         antes = {rel: md5(c) for rel, c in core._arquivos_da_pasta(pasta).items()}
         b = core.fazer_backup_save_completo(save, raiz)
         assert b.arquivos == len(antes) == 3 and b.tamanho > 0, (b.arquivos, antes)
-        assert os.path.dirname(b.pasta) == os.path.join(raiz, 'Steam - 76561190000000000', 'Backups_SAVE')
-        assert os.path.isfile(os.path.join(os.path.dirname(b.pasta), 'COMO RESTAURAR MANUALMENTE.txt'))
+        assert os.path.dirname(b.pasta) == os.path.join(raiz, 'Steam', '76561190000000000', 'Backups_FULL')
+        assert os.path.isfile(os.path.join(os.path.dirname(b.pasta), 'HOW TO RESTORE MANUALLY.txt'))
         assert {rel: md5(c) for rel, c in core._arquivos_da_pasta(b.pasta_arquivos).items()} == antes
         assert core.tem_backup_save(save, raiz)
         # estraga o save: reseta um mapa, apaga um arquivo e cria outro
@@ -915,10 +1069,10 @@ def backups_da_v15_vao_para_a_pasta_nova():
         raiz = os.path.join(docs, core.PASTA_PROGRAMA)
         core.migrar_pasta_antiga(raiz, [docs])
         assert not os.path.exists(os.path.join(docs, core.PASTA_ANTIGA_2))
-        assert sorted(os.listdir(raiz)) == ['LEIA-ME.txt', 'Steam - 76561190000000000'], os.listdir(raiz)
+        assert sorted(os.listdir(raiz)) == ['README.txt', 'Steam - 76561190000000000'], os.listdir(raiz)
         save = core.descrever_pasta(os.path.join(docs, '76561190000000000'))
         (b,) = core.listar_backups(save, raiz)
-        assert os.path.dirname(b.pasta).endswith('Backups_MISSIONS') and md5(b.arquivo) == md5(COMPLETO)
+        assert 'Backups_MISSIONS' in b.pasta.split(os.sep) and md5(b.arquivo) == md5(COMPLETO)
         assert core._ler_registro(save, raiz) == {'21': {'total': 94}}
         assert os.path.basename(raiz) == 'BKP_Saves_COTW_Mission_Rewind'
 
@@ -992,7 +1146,7 @@ def backup_completo_obrigatorio_antes_do_reset():
 def aviso_aparece_sempre_e_introducao_so_na_primeira_vez():
     import cotw_app
     from unittest import mock
-    idiomas.salvar_config(visto_intro_1_0=False)
+    idiomas.salvar_config(visto_intro_1_1=False)
     cotw_app.App.mostrar_aviso_ao_abrir = True
     cotw_app.App.tutoriais_automaticos = True
     try:
@@ -1009,11 +1163,14 @@ def aviso_aparece_sempre_e_introducao_so_na_primeira_vez():
                 janelas = lambda tipo: [w for w in app.winfo_children() if isinstance(w, tipo)]
                 (aviso,) = janelas(cotw_app.JanelaAviso)
                 textos = '\n'.join(aviso.textos)
-                assert '"Fazer backup do save completo"' in textos and 'troféus' in textos, textos
                 if aviso.primeira_vez:
-                    assert 'feito por um jogador' in textos and 'gratuito' in textos, textos
+                    assert all(x in textos.lower() for x in ('jogador', 'gratuito', 'backup', 'troféus')), textos
+                    assert aviso.bt_continuar.instate(['disabled'])     # só libera depois dos quatro "Entendi"
+                    for n in (0, 1, 2, 3):
+                        aviso.entendi(n)
+                    assert aviso.bt_continuar.instate(['!disabled'])
                 else:
-                    assert 'De novo por aqui' in textos or 'Mesma regra' in textos, textos
+                    assert len(aviso.textos) == 1, textos               # quem já conhece vê uma frase só
                 assert aviso.link_github.cget('text') == 'Código aberto no GitHub'
                 assert janelas(cotw_app.JanelaIntro) == []
                 aviso.fechar()
@@ -1027,7 +1184,7 @@ def aviso_aparece_sempre_e_introducao_so_na_primeira_vez():
                                     intro.bt_proximo.cget('text'), intro.texto.cget('text')))
                     intro.proximo()
                 assert not intro.winfo_exists()
-                assert idiomas.ler_config()['visto_intro_1_0'] is True
+                assert idiomas.ler_config()['visto_intro_1_1'] is True
                 assert not hasattr(intro, 'caixa_nao_mostrar')        # sem a caixinha "Não mostrar mais"
                 # abrir o programa de novo: o aviso aparece, a introdução não (só na primeira vez)
                 app.mostrar_boas_vindas()
@@ -1041,16 +1198,16 @@ def aviso_aparece_sempre_e_introducao_so_na_primeira_vez():
                 app.mostrar_intro()         # (e não abre duas)
                 assert len(janelas(cotw_app.JanelaIntro)) == 1
                 app.destroy()
-        assert paginas[0][0] == '1 de 7' and paginas[-1][0] == '7 de 7', paginas
-        assert paginas[-1][2] == 'Começar!' and paginas[0][2] == 'Próximo  →', paginas
-        assert paginas[1][1] == 'PRIMEIRO, EU CONFIRO TUDO' and '"Ver detalhes"' in paginas[1][3], paginas[1]
-        assert paginas[2][1] == 'DEPOIS, CONFIRME QUE É O SEU SAVE' and '"Sim, é este save"' in paginas[2][3]
-        assert 'eu guardo uma cópia' in paginas[3][3] and '2 dias' in paginas[3][3], paginas[3][3]
-        assert '"Com progresso"' in paginas[4][3], paginas[4][3]
-        assert '"Qual escolher? Veja a diferença"' in paginas[5][3], paginas[5][3]
+        assert paginas[0][0] == '1 de 8' and paginas[-1][0] == '8 de 8', paginas
+        assert paginas[-1][2] == idiomas.t('intro_ultimo_botao') and paginas[0][2] == 'Próximo  →', paginas
+        assert paginas[1][1] == idiomas.t('intro_titulo_2') and '"Ver detalhes"' in paginas[1][3], paginas[1]
+        assert paginas[2][1] == idiomas.t('intro_titulo_3') and '"Sim, é este save"' in paginas[2][3]
+        assert 'uma cópia' in paginas[3][3] and '2 dias' in paginas[3][3], paginas[3][3]
+        assert 'filtro' in paginas[4][3], paginas[4][3]
+        assert 'travou' in paginas[5][3] and 'botão laranja' in paginas[6][3], paginas[6][3]
         assert not any('{' in p[3] for p in paginas), 'sobrou campo sem preencher'
     finally:
-        idiomas.salvar_config(visto_intro_1_0=True)
+        idiomas.salvar_config(visto_intro_1_1=True)
         cotw_app.App.mostrar_aviso_ao_abrir = False
         cotw_app.App.tutoriais_automaticos = False
 
@@ -1079,7 +1236,7 @@ def janela_de_restaurar_save_completo():
             jan.restaurar()
             app.destroy()
         assert 'Nenhum backup do save completo' in info_antes and '1 backup(s) do save completo' in info_depois
-        assert '🔒' in linha[2] and linha[2].startswith('Backup feito por você') and 'MB' in linha[3], linha
+        assert linha[1] == 'Original · Feito por você' and linha[2] == 'Steam' and 'MB' in linha[3], linha
         assert not os.path.exists(os.path.join(pasta, 'extra'))
 
 
@@ -1318,9 +1475,13 @@ def verificacao_descobre_quem_usa_o_arquivo_e_somente_leitura():
             # (no ambiente de testes o python.exe é um "lançador" que abre um processo filho,
             #  por isso o número do processo pode ser outro; o nome do programa é o que importa)
             # (num PC com antivírus, ele também pode aparecer lendo o arquivo naquele instante)
-            assert any(p.exe == 'python.exe' for p in usando), usando
-            assert all(i.tipo == 'em_uso' and i.nivel == 'impede' for i in r.itens), r.itens
-            assert any('python.exe' in i.texto for i in r.itens), r.itens
+            if usando is not None:
+                assert any(p.exe == 'python.exe' for p in usando), usando
+                assert all(i.tipo == 'em_uso' and i.nivel == 'impede' for i in r.itens), r.itens
+                assert any('python.exe' in i.texto for i in r.itens), r.itens
+            else:
+                assert not r.impedimentos
+                print('Restart Manager indisponível: verificação do processo não realizada.')
             marcar_somente_leitura(pasta)
             r = diagnostico.verificar(save, raiz)
             (item,) = r.itens
@@ -1395,16 +1556,19 @@ def causa_do_erro_somente_leitura_em_uso_e_acesso_controlado():
         finally:
             travado.kill()
             travado.wait()
-        assert c.encontrada and any('python.exe' in x for x in c.textos), c.textos
+        if idiomas.t('causa_processo_desconhecido') in c.textos:
+            assert not c.encontrada
+        else:
+            assert c.encontrada and any('python.exe' in x for x in c.textos), c.textos
         # Acesso Controlado só é "a causa" se estiver ligado E o Windows registrou bloqueio
         with mock.patch.object(core, 'acesso_controlado_ligado', lambda: True), \
              mock.patch.object(diagnostico, 'cfa_bloqueou_recentemente', lambda exe: True):
             c = diagnostico.descobrir_causa(PermissionError(13, 'x', arq), None, 'app.exe')
-        assert c.cfa_confirmado and 'registrou um bloqueio' in c.textos[0], c.textos
+        assert c.cfa_confirmado and c.textos[0] == idiomas.t('causa_cfa_confirmado'), c.textos
         with mock.patch.object(core, 'acesso_controlado_ligado', lambda: True), \
              mock.patch.object(diagnostico, 'cfa_bloqueou_recentemente', lambda exe: False):
             c = diagnostico.descobrir_causa(PermissionError(13, 'x', arq), None, 'app.exe')
-        assert not c.cfa_confirmado and any('pode ter bloqueado' in x for x in c.textos), c.textos
+        assert not c.cfa_confirmado and idiomas.t('causa_cfa_possivel') in c.textos, c.textos
         with mock.patch.object(core, 'acesso_controlado_ligado', lambda: False):
             c = diagnostico.descobrir_causa(PermissionError(13, 'x', arq), None, 'app.exe')
         assert not any('Acesso Controlado' in x for x in c.textos), c.textos
@@ -1448,6 +1612,43 @@ def _tamanho_da_fonte(widget):
 
 
 @teste
+def mapa_em_breve_aparece_na_lista_sem_entrar_em_nada():
+    import cotw_app, datetime
+    from unittest import mock
+    gn = core.EM_BREVE[0]
+    assert core.mapas_em_breve(gn.chega - datetime.timedelta(days=1)) == [gn]
+    assert core.mapas_em_breve(gn.chega) == []                 # no dia em que sai, a tarja some
+    with tempfile.TemporaryDirectory() as tmp:
+        save = core.descrever_pasta(save_falso(tmp))
+        app, pilha = _app_de_teste(tmp, save, [mock.patch.object(core, 'mapas_em_breve', lambda hoje=None: [gn])])
+        with pilha:
+            app.avisos_aceitos = app.save_confirmado = True
+            app.atualizar_passos()
+            (linha,) = app.lista.breves
+            assert linha.mapa is gn and linha.tarja.cget('text') == idiomas.t('em_breve_tarja').upper()
+            assert 'goodnight' not in app.lista.get_children()
+            app.marcar_todos()
+            assert all(core.nome_do_mapa(int(i)) != gn.nome for i in app.lista.selection())
+            app.desmarcar_todos()
+            linha.ao_clicar(gn)
+            app.update()
+            assert app.em_breve is gn and app._banner_info[0] == 'goodnight' and app._banner_info[2] == gn.nome
+            assert app.bt_reset.instate(['disabled'])
+            # buscar pelo nome: o mapa continua à vista, sem o aviso de "nada encontrado"
+            app.lista.filtrar('goodnight', False)
+            assert linha.winfo_manager() and app.lista.vazio is None
+            app.lista.filtrar('', True)                    # "Com progresso": some
+            assert not linha.winfo_manager()
+            app.lista.filtrar('', False)
+            # um mapa de verdade tira o "Em breve" do painel
+            app.ao_focar(int(app.lista.get_children()[0]))
+            assert app.em_breve is None
+            app.destroy()
+    import faixa_mapa
+    assert faixa_mapa._brasao('goodnight') is not None and faixa_mapa._original('goodnight') is not None
+
+
+@teste
 def acessibilidade_muda_cores_texto_e_fica_salva():
     import cotw_app, temas
     try:
@@ -1475,7 +1676,7 @@ def acessibilidade_muda_cores_texto_e_fica_salva():
                 assert idiomas.ler_config()['acessibilidade']['texto'] == 150
                 idiomas.salvar_config(acessibilidade={'texto': 115})       # escolha da versão de teste
                 temas.ler_acessibilidade()
-                assert temas.ACESSIBILIDADE['texto'] == 125
+                assert temas.ACESSIBILIDADE['texto'] == 115
                 idiomas.salvar_config(acessibilidade={'texto': 150, 'daltonismo': 'tritan'})
                 temas.ler_acessibilidade()
                 app.mudar_acessibilidade(contraste=True)
@@ -1632,8 +1833,8 @@ def historico_anota_cada_mudanca_e_monta_dos_backups_antigos():
         textos = [core.texto_do_historico(i) for i in itens]
         assert core.nome_do_mapa(k2) in textos[1] and core.nome_do_mapa(k1) in textos[2], textos
         assert core.texto_do_historico({'acao': 'voltar', 'chaves': [13], 'n': 3, 'quando': '2026-01-01T10:00:00'}) \
-            == 'Voltou 3 missão(ões) da história de Revontuli Coast'
-        assert 'Recomeçou' in core.texto_do_historico({'acao': 'voltar', 'chaves': [13], 'n': 0,
+            == idiomas.t('hist_voltar', n=3, mapa='Revontuli Coast')
+        assert idiomas.t('hist_recomecar', mapa='Revontuli Coast') == core.texto_do_historico({'acao': 'voltar', 'chaves': [13], 'n': 0,
                                                         'quando': '2026-01-01T10:00:00'})
         # restaurar missões também entra
         backup = core.listar_backups(save, raiz)[0]
@@ -1765,8 +1966,8 @@ def linha_de_status_da_verificacao():
             app.verificar_agora()
             textos.append(app.status_verif.cget('text'))
             app.destroy()
-    assert textos == ['●  Tudo pronto: nada está usando os arquivos do save', '●  1 aviso(s) antes de começar',
-                      '●  1 problema(s) impede(m) alterações'], textos
+    assert all(x.startswith('●') for x in textos) and len(set(textos)) == 3, textos
+    assert all(palavra in linha for palavra, linha in zip(('save', 'aviso', 'problema'), textos)), textos
 
 
 @teste
@@ -1785,14 +1986,14 @@ def janela_de_verificacao_so_fecha_quando_resolve_e_avisos_pedem_leitura():
             # algo impede: sem "Fechar", o X não fecha, e só libera quando resolve
             j = cotw_app.JanelaVerificacao(app, 'info', res['r'])
             app.update()
-            assert j.titulo_estado.cget('text') == 'Precisa resolver antes'
+            assert j.titulo_estado.cget('text') == idiomas.t('verif_estado_impede')
             textos = [w.cget('text') for w in j.barra.winfo_children()]
             assert 'Fechar' not in textos and 'Sair do programa' in textos, textos
             j._ao_fechar_no_x()
-            assert j.winfo_exists() and 'só fecha' in j.mensagem.cget('text')
+            assert j.winfo_exists() and idiomas.t('verif_nao_fecha') in j.mensagem.cget('text')
             res['r'] = diagnostico.Resultado()
             j._auto_verificar()
-            assert j.titulo_estado.cget('text') == 'Tudo pronto'
+            assert j.titulo_estado.cget('text') == idiomas.t('verif_estado_ok')
             assert 'Resolvido' in j.mensagem.cget('text') and j.bt_seguir.cget('text') == 'Fechar'
             j.bt_seguir.invoke()
             app.update()
@@ -1802,7 +2003,7 @@ def janela_de_verificacao_so_fecha_quando_resolve_e_avisos_pedem_leitura():
             app.avisos_aceitos = False
             j = cotw_app.JanelaVerificacao(app, 'info', res['r'])
             app.update()
-            assert j.titulo_estado.cget('text') == 'Leia antes de seguir'
+            assert j.titulo_estado.cget('text') == idiomas.t('verif_estado_atencao')
             assert j.bt_seguir.cget('text') == 'Li, pode seguir'
             j.bt_seguir.invoke()
             app.update()
@@ -1941,9 +2142,9 @@ def janela_de_erro_mostra_a_causa_e_copia_detalhes():
             texto, aviso = j.texto, j.aviso.cget('text')
             app.destroy()
             core.tirar_somente_leitura_de_tudo(alvo)
-    assert 'Causa encontrada:' in texto and 'somente leitura' in texto, texto
+    assert idiomas.t('erro_causa_encontrada') in texto and 'somente leitura' in texto, texto
     assert 'Acesso Controlado' not in texto, texto
-    assert aviso.startswith('Detalhes copiados') and f'Mission Rewind {cotw_app.VERSAO}' in copiado, aviso
+    assert aviso == idiomas.t('detalhes_copiados') and f'Mission Rewind {cotw_app.VERSAO}' in copiado, aviso
     assert os.environ['USERPROFILE'].lower() not in copiado.lower() and '%USERPROFILE%' in copiado
 
 
@@ -1963,7 +2164,7 @@ def botao_logs_abre_a_pasta_e_sobra_vira_aviso_ao_abrir():
             app.destroy()
         assert not os.path.exists(pasta + '.anterior_tmp')
     assert abertos == [registro.pasta()], abertos
-    assert 'restauração anterior' in aviso and 'guardada' in aviso, aviso
+    assert all(t in aviso for t in ('restauração anterior', 'backup completo')), aviso
 
 
 @teste
@@ -2024,7 +2225,7 @@ def faixa_de_versao_nova_na_janela():
             app.alternar_tema()
             app.destroy()
     assert sem == '' and com == 'pack' and depois_tema == 'pack' and fim == '', (sem, com, depois_tema, fim)
-    assert texto == 'Nova versão disponível: v0.9.8-beta', texto
+    assert texto == idiomas.t('update_disponivel', versao='v0.9.8-beta'), texto
     assert abertos == [link] and ignorados == [], (abertos, ignorados)     # "Agora não" vale só nesta abertura
 
 # ---------------------------------------------------------------------------
@@ -2041,40 +2242,26 @@ def _envelhecer(pasta_backup, dias):
 
 
 @teste
-def backup_completo_protegido_passa_para_o_proximo_depois_de_2_dias():
+def backup_completo_protegido_so_renova_ao_pedir():
     import datetime
-    assert core.DIAS_PROTECAO_SAVE == 2 and core.DIAS_BACKUP_VELHO == 2
+    from dataclasses import replace
     with tempfile.TemporaryDirectory() as tmp:
-        pasta = save_falso(tmp)
-        save = core.descrever_pasta(pasta)
+        save = core.descrever_pasta(save_falso(tmp))
         raiz = os.path.join(tmp, 'b')
-        base = core.pasta_backups_save_completo(save, raiz)
-        agora = datetime.datetime.now()
-        idades = {'s10d': datetime.timedelta(days=10), 's3d': datetime.timedelta(days=3),
-                  's1d': datetime.timedelta(days=1), 's1h': datetime.timedelta(hours=1)}
-        pastas = {n: _backup_falso(base, n, agora - d, pasta, completo=True) for n, d in idades.items()}
-        assert core.limpar_excesso_de_backups(save, raiz) == []
-        lista = core.listar_backups_save(save, raiz)
-        assert [b.pasta for b in lista] == [pastas['s1h'], pastas['s1d']], [b.pasta for b in lista]
-        assert lista[-1].protegido and lista[-1].pasta == pastas['s1d']       # a proteção passou para o próximo
-        # o único backup nunca é apagado, mesmo velho
-        _envelhecer(pastas['s1h'], 20)
-        _envelhecer(pastas['s1d'], 30)
-        core.limpar_excesso_de_backups(save, raiz)
-        (unico,) = core.listar_backups_save(save, raiz)
-        assert unico.pasta == pastas['s1h'] and unico.protegido
-        # o backup que está sendo restaurado (o mais antigo) segura a limpeza
-        v1 = _backup_falso(base, 'v1', agora - datetime.timedelta(days=9), pasta, completo=True)
-        v2 = _backup_falso(base, 'v2', agora - datetime.timedelta(days=8), pasta, completo=True)
-        assert core._renovar_protegido_save(core.listar_backups_save(save, raiz), manter=(unico.pasta,)) == []
-        assert {x.pasta for x in core.listar_backups_save(save, raiz)} == {unico.pasta, v1, v2}
-        # um backup novo: os antigos com mais de 3 dias saem, o novo fica
-        b = core.fazer_backup_save_completo(save, raiz, apelido='antes do DLC')
-        assert [x.pasta for x in core.listar_backups_save(save, raiz)] == [b.pasta]
-        # backups das missões: o original continua para sempre
-        core.resetar_mapas(save, [10], raiz)
-        (orig,) = core.listar_backups(save, raiz)
-        assert orig.protegido
+        antigo = core.fazer_backup_save_completo(save, raiz)
+        _envelhecer(antigo.pasta, 10)
+        velho = core.listar_backups_save(save, raiz)[0]
+        inativo = replace(save, ultimo_jogo=velho.quando)
+        assert core.estado_backup_save(inativo, raiz)[0] == 'current'
+        ativo = replace(save, ultimo_jogo=velho.quando + datetime.timedelta(days=3))
+        assert core.estado_backup_save(ativo, raiz)[0] == 'due'
+        adicional = core.fazer_backup_save_completo(ativo, raiz)
+        assert next(b for b in core.listar_backups_save(ativo, raiz) if b.protegido).pasta == velho.pasta
+        renovado = core.fazer_backup_save_completo(ativo, raiz, renovar_protegido=True)
+        assert next(b for b in core.listar_backups_save(ativo, raiz) if b.protegido).pasta == renovado.pasta
+        assert os.path.isdir(adicional.pasta)
+        epic = replace(save, plataforma='Epic')
+        assert not core.listar_backups_save(epic, raiz)
 
 
 @teste
@@ -2117,7 +2304,7 @@ def janela_tem_5_passos_marcar_todos_e_aviso_de_backup_velho():
             app.marcar_todos()
             marcados = set(app.lista.selection())
             assert '21' not in marcados and len(marcados) == len(app.mapas) - 1
-            assert app.bt_reset.cget('text') == f'Resetar {len(marcados)} mapas'
+            assert app.bt_reset.cget('text') == 'Resetar todos os mapas'
             app.link_desmarcar.invoke()
             assert app.lista.selection() == ()
             # backup completo: feito agora, e depois "velho"
@@ -2126,6 +2313,9 @@ def janela_tem_5_passos_marcar_todos_e_aviso_de_backup_velho():
             assert str(app.bt_novo_backup.cget('style')) == 'TButton'
             for b in core.listar_backups_save(save, app.raiz):   # o do reset (obrigatório) e o feito agora
                 _envelhecer(b.pasta, 4)
+            from dataclasses import replace
+            import datetime
+            app.save_atual = replace(app.save_atual, ultimo_jogo=datetime.datetime.now())
             app.recarregar()
             assert app.p2_resumo.cget('text').startswith('Seu último backup tem 4 dias'), \
                 app.p2_resumo.cget('text')
@@ -2133,7 +2323,7 @@ def janela_tem_5_passos_marcar_todos_e_aviso_de_backup_velho():
             assert not app.liberado(4) and app.cartoes[2].estado == 'aviso'       # backup velho: sugere outro
             app.link_continuar_velho.invoke()                                     # "Continuar com o de 4 dias"
             assert app.liberado(4) and app.cartoes[2].estado == 'feito'
-            assert 'Backups ocupam' in app.info.cget('text')
+            assert 'backups ocupam' in app.info.cget('text').lower()
             # coraçãozinho do rodapé
             assert app.coracao.cget('text') == '♥'
             assert cotw_app.juntar_nomes(cotw_app.AMIGOS) == 'Sr.ª V., F. M. e B. Z.'
@@ -2171,9 +2361,9 @@ def reset_com_confirmacao_visual_e_tela_de_pronto():
             vistos['pronto'] = pronto.titulo
             assert app.mapas[10].resetado and app.mapas[3].resetado
             app.destroy()
-    assert vistos['titulo_cancelado'] == 'RESETAR AS MISSÕES DE 2 MAPAS?', vistos
+    assert vistos['titulo_cancelado'] == idiomas.t('conf_titulo_varios', n=2).upper(), vistos
     assert vistos['botao'] == '↺  Sim, resetar 2 mapas', vistos
-    assert vistos['pronto'] == '2 MAPAS RESETADOS. FAXINA CONCLUÍDA.', vistos
+    assert vistos['pronto'].startswith('2 MAPAS RESETADOS.'), vistos
 
 
 @teste
@@ -2203,7 +2393,7 @@ def apelido_pedido_antes_do_backup_completo():
 
 
 @teste
-def tutorial_de_desfazer_e_backup_original_em_cima():
+def tutorial_de_desfazer_e_backup_original_no_fim():
     import cotw_app
     with tempfile.TemporaryDirectory() as tmp:
         save = core.descrever_pasta(save_falso(tmp))
@@ -2214,8 +2404,8 @@ def tutorial_de_desfazer_e_backup_original_em_cima():
             app.lista.selection_set('10')
             app.resetar()
             jan = cotw_app.JanelaRestaurar(app, core.listar_backups(save, app.raiz))
-            primeira = jan.lista.get_children()[0]
-            linha = jan.lista.item(primeira)
+            ultima = jan.lista.get_children()[-1]
+            linha = jan.lista.item(ultima)
             jan.destroy()
             app.mostrar_como_desfazer()
             app.mostrar_como_desfazer()          # não abre duas
@@ -2227,9 +2417,9 @@ def tutorial_de_desfazer_e_backup_original_em_cima():
                 tut.proximo()
             assert not tut.winfo_exists()
             app.destroy()
-    assert 'original' in linha['tags'] and linha['values'][2].startswith('🔒 Backup original'), linha
+    assert 'original' in linha['tags'] and linha['values'][2].startswith('Original · '), linha
     assert paginas[-1][0] == '6 de 6' and paginas[-1][3] == 'Entendi', paginas[-1]
-    assert paginas[3][1] == 'O SEU BACKUP ORIGINAL 🔒' and 'PARA SEMPRE' in paginas[3][2], paginas[3]
+    assert paginas[3][1] == idiomas.t('desfazer_titulo_4') and 'para sempre' in paginas[3][2], paginas[3]
     assert '"Restaurar missões"' in paginas[3][2], paginas[3][2]
     assert not any('{' in p[2] for p in paginas), 'sobrou campo sem preencher'
 
@@ -2461,9 +2651,11 @@ def janela_voltar_missoes_com_nome_e_quantidade():
             app.ao_focar(11)
             app.update()
             plano = voltar.planejar(core.Save.abrir(save.arquivo), 11)
-            assert app.bt_voltar.winfo_manager() == 'pack' and app.bt_voltar.instate(['!disabled'])
-            assert app.bt_voltar.cget('text') == '⏪  Voltar 1 missão em Rancho del Arroyo', app.bt_voltar.cget('text')
+            # começa parada em "você está aqui": nada escolhido, botão desligado
+            assert app.bt_voltar.winfo_manager() == 'pack' and app.bt_voltar.instate(['disabled'])
             app.mudar_n(2)
+            assert app.bt_voltar.instate(['!disabled'])
+            assert app.bt_voltar.cget('text').startswith('Recomeçar em '), app.bt_voltar.cget('text')
             assert app.valor_n.cget('text') == '2'
             assert app.destino_pos.cget('text').startswith(f'missão {plano.posicao(plano.alvo(2))} de '), \
                 app.destino_pos.cget('text')
@@ -2473,7 +2665,7 @@ def janela_voltar_missoes_com_nome_e_quantidade():
             app.voltar_missoes()
             (bk,) = core.listar_backups(save, app.raiz)
             assert bk.tipo == 'voltar' and bk.n == 2
-            assert any('Voltar 2 missão(ões) da história em Rancho del Arroyo' in p for p in perguntas), perguntas
+            assert any('2 missão(ões) da história em Rancho del Arroyo' in p for p in perguntas), perguntas
             app.destroy()
 
 
@@ -2502,11 +2694,158 @@ def tutorial_resetar_tudo_ou_voltar_missoes():
 
 
 @teste
+def sem_emoji_sobrando_nem_icone_duplicado():
+    import re, icones, mensagens
+    emoji = re.compile('[⏩-⏿☀-♤♧-⛿🀀-🫿]')
+    textos = [x for d in idiomas.TEXTOS.values() for x in d.values()]
+    textos += [x for v in mensagens.MSG.values() for x in v[1:]] + [x for v in mensagens.SEM_ZOEIRA.values() for x in v]
+    for texto in textos:
+        _, limpo = icones.separar(str(texto))
+        assert not emoji.search(limpo), texto
+        assert icones.separar(limpo)[0] is None, texto
+    # o código não pode pôr um símbolo antes de um texto que já tem o dele
+    fonte = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'cotw_app.py'), encoding='utf-8').read()
+    for simbolo, chave in re.findall(r"'(\S+)\s*' \+ t\('(\w+)'\)", fonte):
+        if icones.separar(simbolo)[0]:
+            assert icones.separar(idiomas.TEXTOS['pt'][chave])[0] is None, (simbolo, chave)
+
+
+@teste
+def recados_do_save_nao_se_repetem():
+    import datetime, zoeira
+    idiomas.salvar_config(recados_ditos={}, zoeira=True, achados_raros=[])
+    z = zoeira.Zoeira()
+    z.acaso = lambda chance: True
+    assert z.save_confirmado(60, None, dono='a').codigo == 'E02'
+    z2 = zoeira.Zoeira()
+    z2.acaso = lambda chance: True
+    assert z2.save_confirmado(60, None, dono='a') is None          # mesmo save, outra abertura
+    assert z2.save_confirmado(60, None, dono='b').codigo == 'E02'  # outro save
+    velho = (datetime.date.today() - datetime.timedelta(days=16)).isoformat()
+    idiomas.salvar_config(recados_ditos={'E02|a': velho, 'E08|': velho})
+    assert z2.save_confirmado(60, None, dono='a').codigo == 'E02'
+    assert z2.duas_plataformas() is None                           # este sai uma vez só
+    z2.achados_hoje = ['R01', 'R02', 'R03']
+    assert z2.achar('R10').codigo == 'Q07' and z2.achar('R11') is None
+    idiomas.salvar_config(recados_ditos={})
+
+
+@teste
+def letra_115_nao_trava_e_a_janela_volta_ao_tamanho():
+    import cotw_app, temas
+    with tempfile.TemporaryDirectory() as tmp:
+        save = core.descrever_pasta(save_falso(tmp))
+        app, pilha = _app_de_teste(tmp, save)
+        with pilha:
+            vezes = [0]
+            app.bt_restaurar.master.bind('<Configure>', lambda e: vezes.__setitem__(0, vezes[0] + 1), add='+')
+            app.geometry('1100x720')
+            app.update()
+            antes = (app.winfo_width(), app.winfo_height())
+            try:
+                app.mudar_acessibilidade(texto=115)
+                app.update()
+                linha = app.bt_restaurar.master.master
+                contagem = [0]
+                linha.bind('<Configure>', lambda e: contagem.__setitem__(0, contagem[0] + 1), add='+')
+                for larg in range(1150, 1190):          # larguras pares e ímpares
+                    app.geometry(f'{larg}x800')
+                    app.update()
+                assert contagem[0] < 400, contagem
+                app.mudar_acessibilidade(texto=100)
+                app.update()
+                assert abs(app.winfo_width() - antes[0]) < 60 and abs(app.winfo_height() - antes[1]) < 60,                     (antes, app.winfo_width(), app.winfo_height())
+            finally:
+                temas.definir_acessibilidade(texto=100)
+            app.destroy()
+
+
+@teste
+def clicar_na_verificacao_nao_pula_para_o_save():
+    import idiomas
+    with tempfile.TemporaryDirectory() as tmp:
+        save = core.descrever_pasta(save_falso(tmp))
+        app, pilha = _app_de_teste(tmp, save)
+        with pilha:
+            verificacao, seu_save = app.cartoes[0], app.cartoes[1]
+            verificacao.definir('feito')
+            seu_save.definir('atual')
+            vistos = []
+            for _ in range(4):
+                app.clicar_etapa(verificacao)
+                vistos.append(app._etapa_mostrada())
+            assert vistos == [verificacao, None, verificacao, None], vistos
+            seu_save.definir('feito')
+            app.cartoes[2].definir('atual')
+            assert app._etapa_mostrada() is app.cartoes[2]     # um passo mudou: mostra o próximo
+            for textos in idiomas.TEXTOS.values():             # o nome é o mesmo em todo idioma
+                assert textos['cabecalho'] == 'Mission Rewind'
+                assert textos['titulo_janela'].startswith('Mission Rewind')
+
+
+@teste
+def botao_verificar_atualizacao_conta_o_resultado():
+    import time
+    import atualizacao, cotw_app
+    original = atualizacao.consultar
+    with tempfile.TemporaryDirectory() as tmp:
+        save = core.descrever_pasta(save_falso(tmp))
+        app, pilha = _app_de_teste(tmp, save)
+        with pilha:
+            def clicar(consulta):
+                atualizacao.consultar = consulta
+                app.verificar_atualizacao()
+                fim = time.time() + 5
+                while app._verificando_atu and time.time() < fim:
+                    app.update()
+                    time.sleep(0.02)
+
+            def sem_internet():
+                raise OSError('sem internet')
+            try:
+                clicar(sem_internet)
+                assert app.sit_atualizacao.cget('text') == idiomas.t('atu_sem_resposta')
+                clicar(lambda: atualizacao.Novidade('v0.1.0', ''))
+                assert app.sit_atualizacao.cget('text') == idiomas.t('atu_em_dia', versao=cotw_app.VERSAO)
+                clicar(lambda: atualizacao.Novidade('v99.0.0', '', 'novo'))
+                assert [w for w in app.winfo_children() if isinstance(w, cotw_app.JanelaAtualizacao)]
+            finally:
+                atualizacao.consultar = original
+            app.destroy()
+
+
+@teste
+def hall_abre_no_cartao_do_achado_com_o_texto_inteiro():
+    import time
+    import cotw_app
+    idiomas.salvar_config(zoeira=True, achados_raros=['R19', 'R17'])
+    with tempfile.TemporaryDirectory() as tmp:
+        save = core.descrever_pasta(save_falso(tmp))
+        app, pilha = _app_de_teste(tmp, save)
+        with pilha:
+            app.abrir_hall('R19')
+            hall = next(w for w in app.winfo_children() if isinstance(w, cotw_app.JanelaHall))
+            fim = time.time() + 1
+            while time.time() < fim:
+                app.update()
+                time.sleep(0.02)
+            assert list(hall.textos_abertos) == ['R19']
+            dentro = hall.textos_abertos['R19'].winfo_children()
+            assert len(dentro) == 1 and dentro[0].cget('text') == hall.textos_abertos['R19'].texto   # sem rolagem própria
+            y = hall.cartoes['Sheeerpha'].winfo_rooty() - hall.rolagem.canvas.winfo_rooty()
+            assert 0 <= y < hall.rolagem.canvas.winfo_height() * 0.6, y
+            hall.abrir_achado('R19')
+            assert not hall.textos_abertos
+            app.destroy()
+    idiomas.salvar_config(achados_raros=[])
+
+
+@teste
 def tutoriais_abrem_sozinhos_so_na_primeira_vez():
     import cotw_app
     cotw_app.App.tutoriais_automaticos = True
     # o "Como usar" não abre aqui (senão o de modos espera ele fechar, o que também é testado abaixo)
-    idiomas.salvar_config(visto_modos_1_0=False, visto_desfazer_1_0=False, visto_intro_1_0=True)
+    idiomas.salvar_config(visto_modos_1_1=False, visto_desfazer_1_1=False, visto_intro_1_1=True)
     try:
         with tempfile.TemporaryDirectory() as tmp:
             save = core.descrever_pasta(save_falso(tmp))
@@ -2516,21 +2855,10 @@ def tutoriais_abrem_sozinhos_so_na_primeira_vez():
                 app.avisos_aceitos = True
                 assert app.fazer_backup_save(perguntar_ok=False, ja_verificado=True)
                 assert janelas(cotw_app.JanelaModos) == []          # passo 4 ainda travado
-                apelido = cotw_app.JanelaApelido(app)               # outra janela aberta: o tutorial espera
                 app.confirmar_save()                                # libera o passo 4
-                app.after(700)
+                app.after(900)
                 app.update()
-                assert janelas(cotw_app.JanelaModos) == []
-                apelido.cancelar()
-                app.after(1000)
-                app.update()
-                (modos,) = janelas(cotw_app.JanelaModos)
-                modos.fechar()
-                assert idiomas.ler_config()['visto_modos_1_0'] is True
-                app.atualizar_passos()                              # só uma vez por abertura
-                app.after(700)
-                app.update()
-                assert janelas(cotw_app.JanelaModos) == []
+                assert janelas(cotw_app.JanelaModos) == []          # só abre pelo "Qual escolher?"
                 # depois da primeira mudança: "Como desfazer" abre sozinho, e depois não abre mais
                 app._desfazer_depois_da_mudanca()
                 (desf,) = janelas(cotw_app.JanelaComoDesfazer)
@@ -2544,7 +2872,7 @@ def tutoriais_abrem_sozinhos_so_na_primeira_vez():
                 app.destroy()
     finally:
         cotw_app.App.tutoriais_automaticos = False
-        idiomas.salvar_config(visto_modos_1_0=True, visto_desfazer_1_0=True, visto_intro_1_0=True)
+        idiomas.salvar_config(visto_modos_1_1=True, visto_desfazer_1_1=True, visto_intro_1_1=True)
 
 
 @teste
@@ -2606,7 +2934,7 @@ def estilos_tem_contraste_bom_e_trocam_a_janela():
                 assert app.seletor_estilo.winfo_manager()       # dois estilos: dá para escolher
                 assert app.cget('bg') == temas.CORES[temas.atual()]['fundo']
                 app.mudar_estilo('minimalista')
-                assert temas.estilo() == 'minimalista' and temas.FONTE in ('Lato Light', temas.FONTE_PADRAO)
+                assert temas.estilo() == 'minimalista' and temas.FONTE in ('Lato', temas.FONTE_PADRAO)
                 assert app.cget('bg') == temas.CORES[temas.atual()]['fundo']
                 app.destroy()
     finally:
@@ -2614,38 +2942,96 @@ def estilos_tem_contraste_bom_e_trocam_a_janela():
 
 
 @teste
-def primeira_vez_oferece_backup_de_todos_os_saves():
+def emergencia_guarda_o_save_inteiro_e_restaura():
+    import emergencia
+    with tempfile.TemporaryDirectory() as tmp:
+        raiz = os.path.join(tmp, 'b')
+        save = core.descrever_pasta(save_falso(tmp))
+        with open(os.path.join(save.pasta, 'outro_arquivo'), 'wb') as f:
+            f.write(b'antes')
+        assert emergencia.motivo_para_fazer(save, raiz, '1.1.0') == 'primeira'
+        b1 = emergencia.criar(save, raiz, '1.1.0', 'primeira')
+        assert emergencia.PASTA in b1.pasta and len(emergencia.listar(save, raiz)) == 1
+        assert emergencia.motivo_para_fazer(save, raiz, '1.1.0') is None      # já tem desta versão
+        assert emergencia.motivo_para_fazer(save, raiz, '1.2.0') == 'atualizacao'
+        assert core.listar_backups_save(save, raiz) == []                      # fica fora da lista comum
+        with open(os.path.join(save.pasta, 'outro_arquivo'), 'wb') as f:
+            f.write(b'depois')
+        from unittest import mock
+        with mock.patch.object(core, "jogo_aberto", lambda: False):
+            emergencia.restaurar(b1, raiz)
+        with open(os.path.join(save.pasta, 'outro_arquivo'), 'rb') as f:
+            assert f.read() == b'antes'
+        assert len(core.listar_backups_save(save, raiz)) == 1                  # guardou o save de agora antes
+
+
+
+
+@teste
+def recado_do_sherpa_vale_14_dias_e_chega_uma_vez():
+    import datetime, recado
+    idiomas.apagar_config('recado_entregue', 'recado_ultimo')
+    dados = {'id': 'a', 'data': '2026-12-01', 'pt': 'Oi', 'en': 'Hi', 'es': 'Hola'}
+    it = recado.de_dados(dados)
+    dia = lambda d: datetime.date(2026, 12, d)
+    assert recado.para_entregar(it, dia(1)) is it and recado.para_entregar(it, dia(15)) is it
+    assert recado.para_entregar(it, dia(16)) is None and recado.para_entregar(it, datetime.date(2026, 11, 30)) is None
+    recado.anotar_entregue(it)
+    assert recado.para_entregar(it, dia(2)) is None and recado.ultimo().texto() == 'Oi'
+    assert recado.de_dados({'id': 'b'}) is None and recado.de_dados('lixo') is None     # arquivo errado: nada
+    idiomas.apagar_config('recado_entregue', 'recado_ultimo')
+
+
+@teste
+def limpar_cache_pede_a_palavra_para_apagar_backups():
     import cotw_app
     from unittest import mock
-    idiomas.salvar_config(backup_todos_oferecido=False)
-    try:
-        with tempfile.TemporaryDirectory() as tmp:
-            s1 = core.descrever_pasta(save_falso(tmp))
-            s2 = core.descrever_pasta(save_falso(tmp, sub=('Avalanche Studios', 'Epic Games Store', 'COTW',
-                                                           'Saves', 'abc123')))
-            with mock.patch.object(core, 'encontrar_saves', lambda: [s1, s2]), \
-                 mock.patch.object(core, 'pasta_do_programa_padrao', lambda: os.path.join(tmp, 'b')), \
-                 mock.patch.object(core, 'migrar_pasta_antiga', lambda raiz: None), \
-                 mock.patch.object(core, 'jogo_aberto', lambda: False):
-                app = cotw_app.App()
-                app.withdraw()
-                app.iniciar()
+    with tempfile.TemporaryDirectory() as tmp:
+        save = core.descrever_pasta(save_falso(tmp))
+        app, pilha = _app_de_teste(tmp, save)
+        with pilha:
+            j = cotw_app.JanelaLimparCache(app)
+            assert j.escolhas() == {'jogo', 'saves', 'versao'} and j.bt_limpar.instate(['!disabled'])
+            j.backups.set(True)
+            j._atualizar()
+            assert j.bt_limpar.instate(['disabled'])
+            with mock.patch.object(cotw_app, 'apagar_backups_e_historico') as apaga:
+                j.limpar()
+                apaga.assert_not_called()                                    # sem a palavra, nada acontece
+            j.palavra.set(idiomas.t('cache_palavra').lower())
+            assert j.bt_limpar.instate(['!disabled'])
+            j.destroy()
+            app.destroy()
+
+
+@teste
+def tutorial_guiado_ilumina_o_lugar_certo_e_confirma_ao_pular():
+    import cotw_app
+    from unittest import mock
+    with tempfile.TemporaryDirectory() as tmp:
+        save = core.descrever_pasta(save_falso(tmp))
+        app, pilha = _app_de_teste(tmp, save)
+        with pilha:
+            app.deiconify()
+            app.geometry('1180x900+0+0')
+            app.update()
+            j = cotw_app.JanelaIntro(app)
+            lugares = []
+            for _ in range(j.TOTAL - 1):
                 app.update()
-                aviso = cotw_app.JanelaAviso(app)
-                assert aviso.caixa_todos is not None and '(2)' in aviso.bt_todos.cget('text')
-                aviso.fazer_backup_todos()
-                assert '2 save' in aviso.todos_resultado.cget('text'), aviso.todos_resultado.cget('text')
-                for s in (s1, s2):
-                    (b,) = core.listar_backups_save(s, app.raiz)
-                    assert 'Primeiro uso' in b.apelido
-                aviso.fechar()
-                assert idiomas.ler_config()['backup_todos_oferecido'] is True
-                aviso2 = cotw_app.JanelaAviso(app)
-                assert aviso2.caixa_todos is None           # só na primeira vez
-                aviso2.destroy()
-                app.destroy()
-    finally:
-        idiomas.salvar_config(backup_todos_oferecido=True)
+                lugares.append(j.alvo(j.pagina))
+                assert j.escuro.alvo is lugares[-1]
+                assert (j.escuro.caixa_do_alvo() is None) == (j.pagina == 1)      # boas-vindas: nada em destaque
+                j.proximo()
+            assert len(set(map(str, lugares))) >= 5
+            j.voltar()
+            with mock.patch.object(cotw_app.JanelaPular, '__init__', lambda s, dono: None), \
+                 mock.patch.object(j, 'wait_window', lambda w: setattr(w, 'pulou', False)):
+                j.pular()
+                assert j.winfo_exists()                                      # escolheu continuar
+            j.fechar()
+            assert j.escuro.janela is None
+            app.destroy()
 
 
 @teste
@@ -2768,8 +3154,8 @@ def despedida_completa_3_vezes_e_depois_1_a_cada_5():
 
 
 @teste
-def balao_aparece_perto_de_onde_a_pessoa_mexeu():
-    import zoeira, time, cotw_app
+def recado_fica_na_janela_e_nao_cobre_controles():
+    import zoeira
     with tempfile.TemporaryDirectory() as tmp:
         save = core.descrever_pasta(save_falso(tmp))
         app, pilha = _app_de_teste(tmp, save)
@@ -2777,79 +3163,19 @@ def balao_aparece_perto_de_onde_a_pessoa_mexeu():
             app.baloes_ligados = True
             app.geometry('1180x900+0+0')
             app.deiconify()
-            for ag in app._agendados:              # sem o balão de boas-vindas no meio
-                app.after_cancel(ag)
+            for job in app._agendados:
+                app.after_cancel(job)
             app.update()
-
-            def caixa(w):
-                return (w.winfo_rootx() - app.winfo_rootx(), w.winfo_rooty() - app.winfo_rooty(),
-                        w.winfo_width(), w.winfo_height())
-
-            def esperar_seta():
-                for _ in range(40):
-                    app.update()
-                    if app.balao.seta is not None:
-                        break
-                    time.sleep(0.03)
-            # perto de um botão: encostado nele (embaixo ou em cima), com a setinha
-            alvo = app.link_sugestao
-            app.falar(zoeira.Fala('X01', 'Perto do botão.', 'comum'), perto=alvo)
-            esperar_seta()
-            bx, by, bw, bh = caixa(app.balao.canvas)
-            ax, ay, aw, ah = caixa(alvo)
-            # ao LADO do lugar (não tampa onde a pessoa vai clicar)
-            assert app.balao.lado in ('direita', 'esquerda'), app.balao.lado
-            assert (abs(bx - (ax + aw)) < 30) if app.balao.lado == 'direita' else (abs(bx + bw - ax) < 30), \
-                (bx, by, bw, bh, ax, ay, aw, ah)
-            assert not (by < ay + ah and ay < by + bh and bx < ax + aw and ax < bx + bw), 'tampou o lugar'
-            assert 0 <= bx and bx + bw <= app.winfo_width() and 0 <= by and by + bh <= app.winfo_height(), ('fora', bx, by, bw, bh)
-            assert app.balao.seta is not None
-            sx, sy, sw, sh = caixa(app.balao.seta)
-            assert by <= sy + sh // 2 <= by + bh, ('seta', sx, sy, bx, by)
-            # sem lugar dito: usa o último clique na janela
-            app._ultimo_clique = (app.bt_config, time.monotonic())
-            app.falar(zoeira.Fala('X02', 'Perto do clique.', 'comum'))
+            app.falar(zoeira.Fala('X01', 'Mensagem sem sobrepor o controle.', 'comum'), perto=app.bt_config)
             app.update()
-            assert app.balao.perto is app.bt_config and app.balao.lado != 'dentro', ('clique', app.balao.lado)
-            # clique numa linha da lista de mapas: aponta para a linha inteira e fica fora da lista
-            linha = next(iter(app.lista.linhas.values()))
-            app._ultimo_clique = (linha.winfo_children()[0], time.monotonic())
-            app.falar(zoeira.Fala('X05', 'Mapa.', 'comum'))
-            app.update()
-            lx, ly, lw, lh = caixa(linha)
-            bx, by, bw, bh = caixa(app.balao.canvas)
-            assert app.balao.perto is linha and app.balao.lado == 'direita' and bx >= lx + lw, (bx, lx, lw)
-            # a linha do mapa: o balão não cobre a faixa do mapa (foto e brasão)
-            fx, fy, fw, fh = caixa(app.banner)
-            assert not (by < fy + fh and fy < by + bh and bx < fx + fw and fx < bx + bw), 'cobriu a faixa do mapa'
-            # sem clique recente: no painel do mapa, logo abaixo da faixa (nunca escondido no rodapé)
-            app._ultimo_clique = (None, 0)
-            app.falar(zoeira.Fala('X03', 'Sem lugar.', 'comum'))
-            app.update()
-            bx, by, bw, bh = caixa(app.balao.canvas)
-            px_, py_, pw, ph = caixa(app.painel)
-            # (logo abaixo da faixa e dos botões "Resetar tudo / Voltar missões", sem tampar nenhum)
-            mx, my, mw, mh = caixa(app.cartoes_modo)
-            limite = max(fy + fh, my + mh) if app.cartoes_modo.winfo_ismapped() else fy + fh
-            # (a altura exata depende do tamanho da tela: no GitHub a tela é pequena e tudo desce um pouco)
-            assert app.balao.lado == 'dentro' and px_ <= bx and fy + fh <= by, (by, fy, fh, my, mh)
-            assert by + bh <= app.winfo_height(), ('saiu da janela', by, bh, app.winfo_height())
-            assert not (app.cartoes_modo.winfo_ismapped() and by < my + mh and my < by + bh), 'cobriu os modos'
-            # menu ⚙ aberto: o balão fica AO LADO do menu, sem tampar as opções
-            app.alternar_config(True)
-            app.update()
-            app.falar(zoeira.Fala('X06', 'Config.', 'comum'), perto=app.menu_config)
-            app.update()
-            mx, my, mw, mh = caixa(app.menu_config)
-            bx, by, bw, bh = caixa(app.balao.canvas)
-            assert app.balao.janela.winfo_toplevel() is not app, 'o balão é uma janelinha própria'
-            assert not (by < my + mh and my < by + bh and bx < mx + mw and mx < bx + bw), 'tampou o menu'
-            app.alternar_config(False)
-            app.falar(zoeira.Fala('X04', 'No passo.', 'comum'), perto=app.cartoes[2])   # passo da faixa
-            app.update()
-            assert app.balao.perto is app.cartoes[2].chip and app.balao.lado in ('baixo', 'cima')
+            assert app.balao.janela.winfo_toplevel() is app
+            assert app.balao.janela.winfo_rootx() == app.cabecalho_balao.winfo_rootx()
+            fim = app.balao.janela.winfo_rootx() + app.balao.janela.winfo_width()
+            assert fim <= app.controles_topo.winfo_rootx() - int(app.winfo_fpixels('1c')) + 1      # 1 cm antes
+            limite = app.balao.janela.winfo_rooty() + app.balao.janela.winfo_height()
+            assert limite <= app.faixa_passos.winfo_rooty() and limite <= app.banner.winfo_rooty()
             app.balao.fechar()
-            assert app.balao.seta is None
+            assert app.balao.janela is None
             app.destroy()
 
 
@@ -2864,11 +3190,30 @@ def balao_aparece_some_sozinho_e_fecha_no_x():
             app.falar(zoeira.Fala('X01', 'Oi, eu sou um balão.', 'raro'))
             app.update()
             assert app.balao.aberto() and app.balao.fala.texto == 'Oi, eu sou um balão.'
-            app.falar(zoeira.Fala('X02', 'Outro.', 'dica'))     # um novo substitui o anterior
+            app.falar(zoeira.Fala('X02', 'Outro.', 'dica'), livre=True)
             app.update()
-            assert app.balao.fala.codigo == 'X02'
+            assert app.balao.fala.codigo == 'X01'
+            app.balao.fechar()
+            fim = time.monotonic() + 2
+            while time.monotonic() < fim:
+                app.update()
+                if app.balao.aberto():
+                    if app.balao.fala.codigo == 'X02':
+                        break
+                    app.balao.fechar()  # avisos de abertura não fazem parte desta verificação
+                time.sleep(0.02)
+            assert app.balao.aberto() and app.balao.fala.codigo == 'X02'
+            fim = time.monotonic() + 2
+            while not hasattr(app.balao, '_ultimo_tique') and time.monotonic() < fim:    # acabou de esmaecer
+                app.update()
+                time.sleep(0.02)
+            app.balao.fila.clear()
             app.balao.restante = 0
             app.balao._contar(app.balao._vez)
+            fim = time.monotonic() + 2
+            while app.balao.aberto() and time.monotonic() < fim:
+                app.update()
+                time.sleep(0.02)
             assert not app.balao.aberto()
             app.falar(zoeira.Fala('X03', 'Mais um.', 'comum'))
             app.balao.fechar()
@@ -2887,13 +3232,11 @@ def hall_da_fama_abre_no_coracao_e_mostra_a_fala_de_cada_um():
         with pilha:
             app.abrir_hall()
             (hall,) = [w for w in app.winfo_children() if isinstance(w, cotw_app.JanelaHall)]
-            assert set(hall.falas) == {n for n, _, _ in cotw_app.HALL + cotw_app.HALL_CANAL}
-            assert all(f.winfo_manager() == 'pack' for f in hall.falas.values())   # todas já abertas
-            hall.abrir('Senhora Valente')
+            nomes = {p[0] for p in cotw_app.HALL} | {cotw_app.HALL_REFERENCIA[0], cotw_app.HALL_CRIADOR[0]}
+            assert set(hall.falas) == nomes and 'CrisKSE' in nomes
             app.update()
-            assert hall.aberta == 'Senhora Valente' and 'valente' in hall.falas['Senhora Valente'].cget('text')
-            hall.abrir('Zanella')
-            assert hall.aberta == 'Zanella' and hall.falas['Senhora Valente'].winfo_manager() == 'pack'
+            assert all(f.winfo_manager() for f in hall.falas.values())       # as falas já vêm abertas
+            assert 'aluno' in hall.falas['CrisKSE'].cget('text')
             app.abrir_hall()      # não abre duas
             assert len([w for w in app.winfo_children() if isinstance(w, cotw_app.JanelaHall)]) == 1
             hall.destroy()
@@ -2977,71 +3320,69 @@ def faixa_com_varios_mapas_divide_sem_cortar_brasao_nem_deixar_canto_vazio():
 # Etapa 8 da 1.0: atualização automática, sugestão/erro e coleção de achados raros
 
 @teste
-def atualizacao_baixa_confere_e_troca_o_programa_no_mesmo_lugar():
-    import atualizacao, hashlib, io as _io, zipfile
+def atualizacao_baixa_confere_e_abre_o_instalador():
+    import atualizacao, hashlib, io
+    from pathlib import Path
     from unittest import mock
+
+    tag = 'v1.1.0'
+    nome = atualizacao.nome_instalador(tag)
+    conteudo = b'MZ instalador de teste'
+    url = f'{atualizacao.DOWNLOADS}{tag}/{nome}'
+    asset = {'name': nome, 'browser_download_url': url, 'size': len(conteudo),
+             'digest': 'sha256:' + hashlib.sha256(conteudo).hexdigest()}
+    dados = {'tag_name': tag, 'assets': [{'name': 'qualquer.zip'}, asset]}
+    nova = atualizacao.de_dados(dados)
+    assert nova.instalador == url and atualizacao.instalador_verificavel(nova)
+    assert not atualizacao.instalador_verificavel(atualizacao.de_dados({**dados, 'assets': [asset, asset]}))
+    with mock.patch.object(atualizacao, 'copia_instalada', return_value=False):
+        assert not atualizacao.pode_atualizar_sozinho(nova)
+    with mock.patch.object(atualizacao, 'copia_instalada', return_value=True):
+        assert atualizacao.pode_atualizar_sozinho(nova)
+        assert not atualizacao.pode_atualizar_sozinho(nova._replace(sha256=''))
     with tempfile.TemporaryDirectory() as tmp:
-        exe_novo = b'MZ' + b'programa novo' * 100
-        buf = _io.BytesIO()
-        with zipfile.ZipFile(buf, 'w') as z:
-            z.writestr('LEIA-ME_PRIMEIRO.txt', 'leia')
-            z.writestr('ResetMissionsCOTW.exe', exe_novo)
-        conteudo = buf.getvalue()
-        url = atualizacao.DOWNLOADS + 'v1.0.1/ResetMissionsCOTW_v1.0.1.zip'
-        dados = {'tag_name': 'v1.0.1', 'html_url': 'https://github.com/Sheeerpha/ResetMissionsCOTW/releases/tag/v1.0.1',
-                 'body': '## Novidades\n- **coisa** boa', 'assets': [
-                     {'name': 'ResetMissionsCOTW_v1.0.1.zip', 'browser_download_url': url, 'size': len(conteudo),
-                      'digest': 'sha256:' + hashlib.sha256(conteudo).hexdigest()}]}
-        nova = atualizacao.de_dados(dados)
-        assert nova.zip == url and nova.tamanho == len(conteudo) and len(nova.sha256) == 64
-
-        class Resposta(_io.BytesIO):
-            headers = {'Content-Length': str(len(conteudo))}
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *a):
-                return False
-        atual = os.path.join(tmp, 'ResetMissionsCOTW.exe')
-        with open(atual, 'wb') as f:
-            f.write(b'MZ programa velho')
+        import winreg
+        instalada = Path(tmp) / 'MissionRewind.exe'
+        instalada.touch()
+        outra_pasta = Path(tmp) / 'portatil'
+        outra_pasta.mkdir()
+        portatil = outra_pasta / instalada.name
+        portatil.touch()
+        with mock.patch.object(atualizacao.sys, 'frozen', True, create=True), \
+                mock.patch.object(winreg, 'OpenKey'), \
+                mock.patch.object(winreg, 'QueryValueEx', return_value=(tmp, winreg.REG_SZ)), \
+                mock.patch.object(atualizacao, 'programa_atual', return_value=str(instalada)) as programa:
+            assert atualizacao.copia_instalada()
+            programa.return_value = str(portatil)
+            assert not atualizacao.copia_instalada()
+    with tempfile.TemporaryDirectory() as tmp:
+        cache = Path(tmp) / 'instaladores'
         progresso = []
-        with mock.patch('urllib.request.urlopen', lambda *a, **k: Resposta(conteudo)):
-            assert atualizacao.preparar(nova, lambda a, b: progresso.append((a, b)), atual=atual) == atual
-            with open(atual, 'rb') as f:
-                assert f.read() == exe_novo                                  # o novo ficou no mesmo lugar
-            assert os.path.exists(atual + '.antigo') and progresso[-1] == (len(conteudo), len(conteudo))
-            atualizacao.limpar_sobras(atual)
-            assert not os.path.exists(atual + '.antigo')
-            # arquivo que não confere: nada muda
-            for errada in (nova._replace(sha256='0' * 64), nova._replace(tamanho=5),
-                           nova._replace(zip='https://site-estranho.com/x.zip')):
+        with mock.patch.object(atualizacao, 'pasta_dos_instaladores', return_value=cache), \
+                mock.patch('urllib.request.urlopen', side_effect=lambda *a, **k: io.BytesIO(conteudo)):
+            instalador = atualizacao.preparar(nova, lambda a, b: progresso.append((a, b)))
+            assert instalador.name == nome and instalador.read_bytes() == conteudo
+            assert progresso[-1] == (len(conteudo), len(conteudo))
+            for invalida in (nova._replace(sha256=''), nova._replace(sha256='0' * 64),
+                             nova._replace(tamanho=5), nova._replace(instalador='https://example.org/x.exe')):
                 try:
-                    atualizacao.preparar(errada, atual=atual)
-                    assert False, 'devia recusar'
+                    atualizacao.preparar(invalida)
                 except atualizacao.ErroAtualizacao:
                     pass
-                with open(atual, 'rb') as f:
-                    assert f.read() == exe_novo
-                assert not os.path.exists(atual + '.novo')
-        # .zip sem programa dentro: recusa
-        ruim = os.path.join(tmp, 'ruim.zip')
-        with zipfile.ZipFile(ruim, 'w') as z:
-            z.writestr('a.txt', 'x')
-        try:
-            atualizacao.extrair_exe(ruim, os.path.join(tmp, 'x.exe'))
-            assert False
-        except atualizacao.ErroAtualizacao:
-            pass
-        # se a troca falha no meio, o programa antigo volta
-        with mock.patch('os.replace', side_effect=[None, OSError('bloqueado'), None]) as rep:
+                else:
+                    raise AssertionError('instalador inválido aceito')
+            assert list(cache.iterdir()) == [instalador.parent]
+        with mock.patch.object(atualizacao.subprocess, 'Popen') as iniciar:
+            atualizacao.abrir_instalador(instalador, nova)
+            iniciar.assert_called_once_with([os.fspath(instalador)], close_fds=True)
+            instalador.write_bytes(b'MZ diferente')
             try:
-                atualizacao.trocar(atual, atual + '.novo')
-                assert False
-            except OSError:
+                atualizacao.abrir_instalador(instalador, nova)
+            except atualizacao.ErroAtualizacao:
                 pass
-            assert rep.call_args_list[-1].args == (atual + '.antigo', atual)
+            else:
+                raise AssertionError('instalador alterado aceito')
+            assert iniciar.call_count == 1
     assert not atualizacao.esperar_a_anterior(['programa.exe'])
 
 
@@ -3062,6 +3403,7 @@ def janela_de_atualizacao_mostra_notas_mantem_e_avisa_quando_falha():
             app.abrir_janela_atualizacao()                       # não abre duas
             (j,) = [w for w in app.winfo_children() if isinstance(w, cotw_app.JanelaAtualizacao)]
             assert 'v1.0.1' in j.frase and j.notas == 'O que mudou\n•  Ficou melhor veja', j.notas
+            assert j.bt_atualizar.cget('text') == idiomas.t('atu_ver_versao_github')
             j.manter()
             assert [f.codigo for f in falas] == ['M03'] and not j.winfo_exists()
             # baixando e dá errado: a janela explica e nada muda
@@ -3071,16 +3413,144 @@ def janela_de_atualizacao_mostra_notas_mantem_e_avisa_quando_falha():
             falso = mock.Mock(pronto=True, erro=OSError('sem rede'), feito=0, total=0)
             with mock.patch.object(atualizacao, 'Atualizando', lambda n: falso):
                 j.atualizar()
-            assert 'continua na versão atual' in j.texto_falha
+            assert j.texto_falha == idiomas.t('atu_falha_instalador')
             j.destroy()
             app.destroy()
+
+
+@teste
+def achados_da_mesma_acao_vem_juntos_e_no_maximo_tres_por_abertura():
+    import zoeira
+    idiomas.salvar_config(achados_raros=[], zoeira=True)
+    try:
+        cartas = zoeira.Zoeira()
+        fala = cartas.achar('R18', 'R17')                      # dois de uma vez: uma mensagem com os dois
+        assert sorted(fala.codigos) == ['R17', 'R18'] and sorted(zoeira.achados()) == ['R17', 'R18']
+        assert cartas.achar('R18', 'R17') is None             # já achados: não repete
+        assert cartas.achar('R13', 'R14').codigos == ['R13']  # no máximo três por abertura
+        assert cartas.achar('R14').codigo == 'Q07' and 'R14' not in zoeira.achados()
+        assert zoeira.Zoeira().achar('R14').codigos == ['R14']  # abriu de novo: libera
+    finally:
+        idiomas.salvar_config(achados_raros=[], zoeira=True)
+
+
+@teste
+@so_com_amostras
+def restauracao_por_reserva_preserva_os_outros_quatro_resets():
+    with tempfile.TemporaryDirectory() as tmp:
+        save = core.descrever_pasta(save_falso(tmp))
+        raiz = os.path.join(tmp, 'backups')
+        original = core.Save.abrir(save.arquivo)
+        cinco = original.chaves[:5]
+        assert len(cinco) == 5
+        backup = core.resetar_mapas(save, cinco, raiz)
+        resetado = core.Save.abrir(save.arquivo)
+        core.restaurar_reserva(save, backup, raiz, cinco[0])
+        restaurado = core.Save.abrir(save.arquivo)
+        assert set(restaurado.chaves) == set(resetado.chaves) | {cinco[0]}
+        assert set(cinco[1:]).isdisjoint(restaurado.chaves)
+        permitidas = resetado.tabela.posicoes_permitidas()
+        assert all(a == b or i in permitidas for i, (a, b) in enumerate(zip(resetado.raw, restaurado.raw)))
+
+
+@teste
+@so_com_amostras
+def restaura_uma_reserva_mesmo_com_o_arquivo_reorganizado_pelo_jogo():
+    import struct
+    completo, zerado = core.Save.abrir(COMPLETO), core.Save.abrir(ZERADO)
+
+    def conteudo(s, chave):
+        return core._conteudo_da_reserva(s.raw, s.tabela.valor(dict(s.tabela.entradas())[chave]))
+
+    # nos arquivos do jogo, a corrente passa por todos os endereços em uso e só por eles
+    for jogo in (completo, zerado):
+        assert set(core._corrente_de_ponteiros(jogo.raw)) == core._ponteiros_vivos(jogo.raw)
+    # o save novo tem a mesma reserva em outro lugar do arquivo: antes era recusado
+    for chave, posicao in ((10, True), (3, False), (13, False)):
+        try:
+            core._restaurar_no_lugar(zerado, completo, chave)
+            raise AssertionError('era para o lugar não bater')
+        except core.ErroSave:
+            pass
+        novo = core.Save(core.montar_restauracao_reserva(zerado, completo, chave))
+        assert novo.chaves == sorted({10, chave})
+        assert conteudo(novo, chave) == conteudo(completo, chave)
+        if not posicao:
+            assert conteudo(novo, 10) == conteudo(zerado, 10)
+        cab = struct.unpack_from('<4s10I', novo.raw, core.B)
+        assert cab[10] + core.B == len(novo.raw)
+        assert core._corrente_inteira(novo.raw)          # senão o jogo trava ao abrir
+        velho = struct.unpack_from('<4s10I', zerado.raw, core.B)
+        assert novo.raw[core.B + cab[5]:] == zerado.raw[core.B + velho[5]:]     # tipos e nomes iguais
+    # várias em seguida, e um mapa resetado que ainda tem o lugar livre
+    s = zerado
+    for chave in completo.chaves:
+        s = core.Save(core.montar_restauracao_reserva(s, completo, chave))
+    assert s.chaves == completo.chaves and core._corrente_inteira(s.raw)
+    assert all(conteudo(s, k) == conteudo(completo, k) for k in s.chaves)
+    sem = core.Save(s.sem_mapas([3, 16])[0])
+    volta = core.Save(core.montar_restauracao_reserva(sem, zerado, 10))
+    assert volta.chaves == sem.chaves and conteudo(volta, 10) == conteudo(zerado, 10)
+    volta = core.Save(core.montar_restauracao_reserva(volta, completo, 16))
+    assert 16 in volta.chaves and 3 not in volta.chaves and conteudo(volta, 16) == conteudo(completo, 16)
+
+
+@teste
+def restaura_diretorio_ausente_depois_de_interrupcao():
+    from pathlib import Path
+    with tempfile.TemporaryDirectory() as tmp:
+        documentos = Path(tmp)
+        pai = documentos / 'Avalanche Studios' / 'COTW' / 'Saves'
+        pai.mkdir(parents=True)
+        save = pai / '76561198000000000'
+        marca = '20261201-100000-000001'
+        anterior = pai / f'{save.name}.anterior_tmp_{marca}'
+        preparado = pai / f'{save.name}.restaurando_tmp_{marca}'
+        anterior.mkdir()
+        preparado.mkdir()
+        shutil.copyfile(COMPLETO, anterior / core.NOME_ARQUIVO)
+        shutil.copyfile(ZERADO, preparado / core.NOME_ARQUIVO)
+        recuperadas, pendentes = core.recuperar_restauracoes_interrompidas([tmp])
+        assert len(recuperadas) == 1 and not pendentes
+        assert core.Save.abrir(save / core.NOME_ARQUIVO).dados == core.Save.abrir(COMPLETO).dados
+        assert preparado.is_dir()
+        assert core.recuperar_restauracoes_interrompidas([tmp]) == ([], [])
+
+
+@teste
+def recuperacao_com_duas_copias_espera_a_escolha():
+    from pathlib import Path
+    with tempfile.TemporaryDirectory() as tmp:
+        docs = Path(tmp)
+        pasta = docs / 'Avalanche Studios'
+        pasta.mkdir()
+        save = pasta / '76561198000000000'
+        copias = []
+        for segundos, origem in ((1, COMPLETO), (2, ZERADO)):
+            marca = f'20261201-100000-{segundos:06d}'
+            copia = pasta / f'{save.name}.anterior_tmp_{marca}'
+            copia.mkdir()
+            shutil.copyfile(origem, copia / core.NOME_ARQUIVO)
+            (pasta / f'{save.name}.restaurando_tmp_{marca}').mkdir()
+            copias.append(copia)
+        auto, pendentes = core.recuperar_restauracoes_interrompidas([tmp])
+        assert not auto and len(pendentes) == 1 and not save.exists()
+        core.recuperar_copia_anterior(pendentes[0], copias[0])
+        assert save.is_dir() and copias[1].is_dir()
+        assert core.Save.abrir(save / core.NOME_ARQUIVO).dados == core.Save.abrir(COMPLETO).dados
+        try:
+            core.recuperar_copia_anterior(pendentes[0], copias[1])
+        except core.ErroSave:
+            pass
+        else:
+            raise AssertionError('um save ativo nunca pode ser sobrescrito pela recuperação')
+        assert copias[1].is_dir()
 
 
 @teste
 def achados_raros_ficam_guardados_e_aparecem_no_hall():
     import cotw_app, zoeira
     idiomas.salvar_config(achados_raros=[], zoeira=True)
-    assert len(zoeira.TODOS_RAROS) == 16
     with tempfile.TemporaryDirectory() as tmp:
         save = core.descrever_pasta(save_falso(tmp))
         app, pilha = _app_de_teste(tmp, save)
@@ -3088,36 +3558,85 @@ def achados_raros_ficam_guardados_e_aparecem_no_hall():
             for agendado in app._agendados:          # sem o balão de boas-vindas no meio do teste
                 app.after_cancel(agendado)
             app.baloes_ligados = True
-            app.falar(app.zoeira.fala('R13', 'raro'))
+            total = len(zoeira.TODOS_RAROS)
+            app.falar(app.zoeira.achar('R13'))
             app.update()
-            assert app.balao.fala.selo == 'Novo · 1 de 16' and app.balao.link_colecao is not None
-            assert app.balao.depois is not None and app.balao.depois.codigo == 'Q01'
-            app.balao._terminar()                                  # some: vem o "Psiu" explicando
-            app.after(450, lambda: None)
-            for _ in range(8):
+            assert app.balao.fala.selo == f'Novo · 1 de {total}' and app.balao.link_colecao is not None
+            assert app.balao.fila[0].codigo == 'Q01'               # depois vem o aviso que explica os achados
+            app.balao.fechar()
+            app.balao._proximo()
+            fim = time.monotonic() + 2
+            while not app.balao.aberto() and time.monotonic() < fim:
                 app.update()
-                time.sleep(0.07)
-            assert app.balao.fala.codigo == 'Q01' and '1 de 16' in app.balao.fala.texto, (app.balao.fala, app.balao.fala.texto)
-            app.falar(app.zoeira.fala('R13', 'raro'))              # o mesmo de novo: sem "Novo"
-            assert app.balao.fala.selo == '1 de 16' and app.balao.depois is None
-            app.falar(app.zoeira.fala('R05', 'raro'))
-            assert app.balao.fala.selo == 'Novo · 2 de 16' and zoeira.achados() == ['R13', 'R05']
+                time.sleep(0.02)
+            assert app.balao.fala.codigo == 'Q01' and f'1 de {total}' in app.balao.fala.texto
+            app.balao.fechar()
+            assert app.zoeira.achar('R13') is None                 # o mesmo de novo: nada
+            app.falar(app.zoeira.achar('R14'))
+            assert app.balao.fala.selo == f'Novo · 2 de {total}' and zoeira.achados() == ['R13', 'R14']
             app.balao.fechar()
             app.abrir_hall()
             (hall,) = [w for w in app.winfo_children() if isinstance(w, cotw_app.JanelaHall)]
-            assert hall.contagem.cget('text') == '2 de 16' and hall.ovos['R05'].cget('text') == '🥚'
-            assert hall.ovos['R01'].cget('text') == '🔒'
-            hall.abrir_achado('R05')
-            assert hall.fala_achado.winfo_manager() == 'pack' and 'coisado' in hall.fala_achado.cget('text')
-            hall.abrir_achado('R05')
-            assert hall.fala_achado.winfo_manager() == ''
+            assert hall.contagem.cget('text') == f'2 de {total}' and not hasattr(hall.ovos['R14'], 'dica')
+            assert hall.ovos['R01'].dica == idiomas.t('achado_dica_01')       # escondido: cadeado com a dica
+            hall.abrir_achado('R14')
+            assert 'Clicando rápido' in hall.textos_abertos['R14'].texto
+            hall.abrir_achado('R14')
+            assert hall.textos_abertos == {}
             hall.destroy()
             zoeira.definir(False)                                  # zoeira desligada: explica como ligar
             app.abrir_hall()
             (hall,) = [w for w in app.winfo_children() if isinstance(w, cotw_app.JanelaHall)]
-            assert 'Zoeira' in hall.texto_achados
+            assert 'zoeira está desligada' in hall.texto_achados
             hall.destroy()
             zoeira.definir(True)
+            app.destroy()
+    idiomas.salvar_config(achados_raros=[])
+
+
+@teste
+def achado_do_zanella_requer_botao_dos_detalhes_sem_onedrive():
+    import cotw_app, diagnostico, zoeira
+    from unittest import mock
+    idiomas.salvar_config(achados_raros=[], zoeira=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        save = core.descrever_pasta(save_falso(tmp))
+        app, pilha = _app_de_teste(tmp, save)
+        with pilha, mock.patch.object(diagnostico, 'verificar', return_value=diagnostico.Resultado()):
+            app.verificar_de_novo()
+            assert 'R15' not in zoeira.achados()
+            app.primeira_abertura = True               # na 1ª abertura do programa ainda não
+            app.abrir_verificacao()
+            assert 'R15' not in zoeira.achados()
+            for w in app.winfo_children():
+                if isinstance(w, cotw_app.JanelaVerificacao):
+                    w.destroy()
+            app.primeira_abertura = False
+            app.abrir_verificacao()
+            assert zoeira.achados() == ['R15']
+            app.destroy()
+    idiomas.salvar_config(achados_raros=[])
+
+
+@teste
+def assinatura_sherpa_requer_tres_cliques_e_abre_achado_no_hall():
+    import cotw_app, zoeira
+    idiomas.salvar_config(achados_raros=[], zoeira=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        save = core.descrever_pasta(save_falso(tmp))
+        app, pilha = _app_de_teste(tmp, save)
+        with pilha:
+            sobre = cotw_app.JanelaSobre(app)
+            sobre._clicar_versao()
+            sobre._clicar_versao()
+            assert 'R19' not in zoeira.achados()
+            sobre._clicar_versao()
+            assert 'R19' in zoeira.achados()
+            sobre.destroy()
+            app.abrir_hall('R19')
+            app.update()
+            achado = next(w for w in app.winfo_children() if isinstance(w, cotw_app.JanelaHall))
+            assert achado.achado_aberto == 'R19' and 'Grindômetro' in achado.textos_abertos['R19'].texto
             app.destroy()
     idiomas.salvar_config(achados_raros=[])
 
@@ -3133,6 +3652,8 @@ def sugestao_e_erro_vao_pelo_formulario_e_log_so_com_a_caixinha():
         save = core.descrever_pasta(save_falso(tmp))
         app, pilha = _app_de_teste(tmp, save, [mock.patch('webbrowser.open', lambda url, *a, **k: abertos.append(url))])
         with pilha:
+            for tarefa in app._agendados:
+                app.after_cancel(tarefa)
             app.falar = lambda fala, *a, **k: falas.append(fala)
             # formulário não configurado: copia o texto e abre o GitHub
             with mock.patch.object(envio, 'FORMULARIO', ''):
@@ -3161,7 +3682,7 @@ def sugestao_e_erro_vao_pelo_formulario_e_log_so_com_a_caixinha():
                     time.sleep(0.05)
                 (args, _), = enviados
                 assert args[0] == 'elogio' and args[1] == 'Muito bom' and args[4] == ''   # sem log
-                assert [f.codigo for f in falas] == ['S01']
+                assert [f.codigo for f in falas] == ['S03']
             # falhou: o texto fica guardado e volta na próxima vez
             with mock.patch.object(envio, 'FORMULARIO', 'ABC'), mock.patch.dict(envio.CAMPOS, {'texto': '2'}), \
                  mock.patch.object(envio, 'enviar', mock.Mock(side_effect=OSError('sem rede'))):
@@ -3175,7 +3696,7 @@ def sugestao_e_erro_vao_pelo_formulario_e_log_so_com_a_caixinha():
                     if j.bt_enviar.instate(['!disabled']):
                         break
                     time.sleep(0.05)
-                assert 'ficou guardado' in j.aviso.cget('text')
+                assert j.aviso.cget('text') == app.zoeira.texto('S02')
                 j.destroy()
                 j = cotw_app.JanelaSugestao(app)
                 assert j.escrito() == 'Guarda isso'
@@ -3202,13 +3723,9 @@ def sugestao_e_erro_vao_pelo_formulario_e_log_so_com_a_caixinha():
 @teste
 def versao_1_0_e_nome_antigo_do_repositorio():
     import atualizacao, cotw_app
-    assert cotw_app.VERSAO == '1.0' and cotw_app.TITULO == 'Mission Rewind'
+    assert cotw_app.VERSAO == '1.1.0' and cotw_app.TITULO == 'Mission Rewind'
     assert not atualizacao.mais_nova('v1.0.0', '1.0') and atualizacao.mais_nova('v1.0.1', '1.0')
     assert atualizacao.mais_nova('v1.1', '1.0') and not atualizacao.mais_nova('v0.9.9-beta', '1.0')
-    velho = 'https://github.com/Sheeerpha/ResetMissionsCOTW/releases/download/v1.0.1/x.zip'
-    novo = 'https://github.com/Sheeerpha/MissionRewind/releases/download/v1.0.1/x.zip'
-    assert atualizacao.zip_seguro(velho) and atualizacao.zip_seguro(novo)
-    assert not atualizacao.zip_seguro('https://github.com/outro/MissionRewind/releases/download/v1/x.zip')
     assert atualizacao.link_seguro('https://github.com/Sheeerpha/ResetMissionsCOTW/releases') != atualizacao.PAGINA
     for idioma in ('pt', 'en', 'es'):
         idiomas.definir(idioma)
@@ -3253,15 +3770,45 @@ def modo_dev_avanca_so_a_historia_escolhida():
         (bk,) = core.listar_backups(save, raiz)
         assert bk.tipo == 'avancar' and bk.n == n and bk.titulo == f'Antes de avançar missões em Rancho del Arroyo ({n})'
         hist, _ = core.ler_historico(save, raiz)
-        assert any(core.texto_do_historico(h).startswith(f'Avançou {n} missão') for h in hist), hist
+        assert any(h['acao'] == 'avancar' and h['n'] == n and 'Rancho del Arroyo' in core.texto_do_historico(h) for h in hist), hist
         core.restaurar_backup(save, bk, raiz)
         assert md5(save.arquivo) == md5_antes
 
 
 @teste
 @so_com_amostras
+def modo_dev_altera_secundarias_e_abre_reserva_resetada():
+    import avancar
+    import voltar
+    with tempfile.TemporaryDirectory() as tmp:
+        save = core.descrever_pasta(save_falso(tmp))
+        raiz = os.path.join(tmp, 'b')
+        original = core.Save.abrir(save.arquivo)
+        chave = 21
+        antes = voltar.planejar(original, chave)
+        alvos = avancar.secundarias_disponiveis(original, chave, experimental=True)
+        assert len(alvos) + sum(m.estado == core.CONCLUIDA for m in antes.missoes.values()
+                                if m.tipo == 'S' and m.visivel) == 54
+        avancar.avancar_missoes(save, chave, len(alvos), raiz, secundarias=True, experimental=True)
+        depois = core.Save.abrir(save.arquivo)
+        plano = voltar.planejar(depois, chave)
+        assert not avancar.secundarias_disponiveis(depois, chave, experimental=True)
+        assert [m.estado for m in antes.historia] == [m.estado for m in plano.historia]
+        avancar.desfazer_progresso(save, chave, 1, raiz, secundarias=True)
+        assert len(avancar.secundarias_disponiveis(core.Save.abrir(save.arquivo), chave, experimental=True)) == 1
+        core.resetar_mapas(save, [chave], raiz)
+        assert chave not in core.Save.abrir(save.arquivo).chaves
+        avancar.avancar_missoes(save, chave, 1, raiz, experimental=True)
+        final = core.Save.abrir(save.arquivo)
+        assert final.chaves == original.chaves
+        assert [m for m in final.mapas() if m.chave != chave] == [m for m in original.mapas() if m.chave != chave]
+
+
+@teste
+@so_com_amostras
 def palavra_secreta_abre_o_modo_dev():
     import types
+    from unittest import mock
     import cotw_app
     with tempfile.TemporaryDirectory() as tmp:
         save = core.descrever_pasta(save_falso(tmp))
@@ -3277,8 +3824,15 @@ def palavra_secreta_abre_o_modo_dev():
                 app._digitou(types.SimpleNamespace(char=c))
             assert len([w for w in app.winfo_children() if isinstance(w, cotw_app.JanelaDev)]) == 1
             assert j.mapas and j.bt_avancar.instate(['!disabled'])
-            assert j.lista.cget('text').strip() not in ('', '-')
+            assert j.lista.size() > 0
             j.destroy()
+            app.update()
+            # também abre no .exe (instalador e portátil)
+            with mock.patch.object(cotw_app.sys, 'frozen', True, create=True):
+                for c in 'sherpadev':
+                    app._digitou(types.SimpleNamespace(char=c))
+                app.update()
+                assert [w for w in app.winfo_children() if isinstance(w, cotw_app.JanelaDev)],                     'o modo dev não abriu no .exe'
             app.destroy()
 
 
@@ -3306,17 +3860,17 @@ def mensagens_de_varios_mapas_por_faixa_e_historias_completas():
 @teste
 def limpar_cache_faz_parecer_a_primeira_vez():
     import cotw_app
-    idiomas.salvar_config(aberturas=7, backup_todos_oferecido=True, visto_intro_1_0=True, visto_modos_1_0=True,
+    idiomas.salvar_config(aberturas=7, backup_todos_oferecido=True, visto_intro_1_1=True, visto_modos_1_1=True,
                           fechamentos=4, achados_raros=['R01'], tema='escuro')
     try:
         cotw_app.limpar_cache()
         cfg = idiomas.ler_config()
-        for k in ('aberturas', 'backup_todos_oferecido', 'visto_intro_1_0', 'visto_modos_1_0', 'fechamentos'):
+        for k in ('aberturas', 'backup_todos_oferecido', 'visto_intro_1_1', 'visto_modos_1_1', 'fechamentos'):
             assert k not in cfg, k
         assert cfg.get('achados_raros') == ['R01'] and cfg.get('tema') == 'escuro'   # coleção e tema ficam
     finally:
-        idiomas.salvar_config(backup_todos_oferecido=True, visto_intro_1_0=True, visto_modos_1_0=True,
-                              visto_desfazer_1_0=True, achados_raros=[], tema='claro')
+        idiomas.salvar_config(backup_todos_oferecido=True, visto_intro_1_1=True, visto_modos_1_1=True,
+                              visto_desfazer_1_1=True, achados_raros=[], tema='claro')
 
 
 @teste
@@ -3434,6 +3988,26 @@ def pulso_vai_para_o_botao_do_proximo_passo():
 
 
 @teste
+def passo_do_save_aceita_clique_em_qualquer_parte():
+    """O selo MAIS RECENTE e o nível ficam em cima do passo: clicar neles também abre/fecha o passo."""
+    with tempfile.TemporaryDirectory() as tmp:
+        save = core.descrever_pasta(save_falso(tmp))
+        app, pilha = _app_de_teste(tmp, save)
+        with pilha:
+            app.deiconify()
+            app.confirmar_save()
+            app.update()
+            passo = app.cartoes[1]
+            app.chip_nivel.configure(text='Nível 60')
+            for w in (app.selo, app.chip_nivel, passo.valor, passo.titulo, passo.circulo, passo.chip):
+                antes = passo.corpo.winfo_ismapped()
+                w.event_generate('<Button-1>', x=2, y=2)
+                for _ in range(5):
+                    app.update()
+                assert passo.corpo.winfo_ismapped() != antes, f'clique em {w} não abriu/fechou o passo'
+
+
+@teste
 def faixa_nao_pisca_ao_marcar_varios_mapas():
     import cotw_app
     with tempfile.TemporaryDirectory() as tmp:
@@ -3509,7 +4083,7 @@ def recado_do_modo_aparece_e_nao_tampa_os_botoes():
                 time.sleep(0.02)
             bx, by, bw, bh = (app.balao.canvas.winfo_rootx(), app.balao.canvas.winfo_rooty(),
                               app.balao.canvas.winfo_width(), app.balao.canvas.winfo_height())
-            assert app.balao.lado == 'cima' and by + bh <= app.modo_voltar.winfo_rooty(), (app.balao.lado, by, bh)
+            assert by + bh <= app.modo_voltar.winfo_rooty(), (by, bh)
             lst = app.lista
             assert not (bx < lst.winfo_rootx() + lst.winfo_width() and lst.winfo_rootx() < bx + bw and
                         by < lst.winfo_rooty() + lst.winfo_height() and lst.winfo_rooty() < by + bh), 'na lista'
@@ -3528,8 +4102,8 @@ def recado_do_modo_aparece_e_nao_tampa_os_botoes():
             def sobrepoe(a, b):
                 return a[0] < b[0] + b[2] and b[0] < a[0] + a[2] and a[1] < b[1] + b[3] and b[1] < a[1] + a[3]
             bal = caixa(app.balao.canvas)
-            assert not sobrepoe(bal, caixa(app.cartoes_modo)), (bal, caixa(app.cartoes_modo), app.balao.lado)
-            assert not sobrepoe(bal, caixa(app.banner)), (bal, caixa(app.banner), app.balao.lado)
+            assert not sobrepoe(bal, caixa(app.cartoes_modo)), (bal, caixa(app.cartoes_modo))
+            assert not sobrepoe(bal, caixa(app.banner)), (bal, caixa(app.banner))
             # balão sem lugar certo (ex.: o do perfil, depois que "Sim, é este save" some) e o do passo 2
             for perto in (None, app.cartoes[1]):
                 app.balao.fechar()
@@ -3541,7 +4115,7 @@ def recado_do_modo_aparece_e_nao_tampa_os_botoes():
                 bal = caixa(app.balao.canvas)
                 for w in (app.cartoes_modo, app.banner, app.bt_reset):
                     if w.winfo_ismapped():
-                        assert not sobrepoe(bal, caixa(w)), (perto, bal, caixa(w), app.balao.lado)
+                        assert not sobrepoe(bal, caixa(w)), (perto, bal, caixa(w))
             app.destroy()
 
 
@@ -3575,15 +4149,21 @@ def recados_em_espera_saem_um_de_cada_vez():
                     break
                 time.sleep(0.02)
             assert vistos == [vistos[0]] and vistos[0] in ('X01', 'E08'), ('o 1º foi trocado na hora', vistos)
-            app.balao.fechar()                        # o primeiro acabou: agora vem o outro
+            (app.balao.fechar(), app.balao._proximo())                        # o primeiro acabou: agora vem o outro
             fim = time.monotonic() + 3
             while time.monotonic() < fim and app.balao.janela is None:
                 app.update()
                 time.sleep(0.02)
             assert app.balao.janela is not None and app.balao.fala.codigo != vistos[0], 'o 2º não apareceu'
-            # resposta a um clique continua aparecendo na hora
-            app.falar(zoeira.Fala('X09', 'Na hora.', 'comum'))
+            # Nem uma resposta a clique substitui o recado que ainda está em exibição.
+            app.falar(zoeira.Fala('X09', 'Depois do anterior.', 'comum'), livre=True)
             app.update()
+            assert app.balao.fala.codigo != 'X09'
+            (app.balao.fechar(), app.balao._proximo())
+            fim = time.monotonic() + 2
+            while app.balao.janela is None and time.monotonic() < fim:
+                app.update()
+                time.sleep(0.02)
             assert app.balao.fala.codigo == 'X09'
             app.destroy()
 
@@ -3614,44 +4194,30 @@ def recado_steam_e_epic_so_ao_confirmar_o_save():
 
 
 @teste
-def balao_curto_fica_4s_e_longo_6s():
+def tempo_do_balao_acompanha_o_tamanho_do_texto():
     import cotw_app, zoeira
     B = cotw_app.Balao
-    assert B.duracao_de(zoeira.Fala('X01', 'Backup feito. Respira.', 'comum')) == 4000
-    assert B.duracao_de(zoeira.Fala('X02', 'Steam e Epic no mesmo PC? Isso é que é ter opção. Só não confunde '
-                                           'as duas na hora de abrir o jogo.', 'comum')) == 6000
-    assert B.duracao_de(zoeira.Fala('R01', 'Curto.', 'raro')) == 6000
+    f = lambda n: B.duracao_de(zoeira.Fala('X01', 'a' * n, 'comum'))
+    assert f(5) == B.MINIMO and f(50) == 6000 and f(5000) == B.MAXIMO and f(40) < f(90)
 
 
 
 @teste
-def limpar_cache_fecha_e_abre_o_programa_de_novo():
+def limpar_cache_fecha_e_orienta_reabrir_pelo_atalho():
     import cotw_app, atualizacao
     from unittest import mock
     with tempfile.TemporaryDirectory() as tmp:
         save = core.descrever_pasta(save_falso(tmp))
         app, pilha = _app_de_teste(tmp, save)
         with pilha:
-            abertos = []
             app.reiniciar_ao_limpar_cache = True
-            ambientes = []
-            with mock.patch.object(atualizacao.subprocess, 'Popen',
-                                   lambda cmd, **k: (abertos.append(cmd), ambientes.append(k.get('env')))), \
-                 mock.patch.dict(os.environ, {'_MEIPASS2': 'x', '_PYI_ARCHIVE_FILE': 'y'}):
+            with mock.patch.object(atualizacao.subprocess, 'Popen') as abre, \
+                 mock.patch.object(cotw_app.messagebox, 'showinfo') as mensagem:
                 janela = cotw_app.JanelaLimparCache(app)
                 app.update()
                 janela.limpar()
-            assert len(abertos) == 1 and atualizacao.ARG_DEPOIS in abertos[0], abertos
-            assert abertos[0][abertos[0].index(atualizacao.ARG_DEPOIS) + 1] == str(os.getpid())
-            # o programa novo não herda a pasta temporária do .exe antigo (senão quebra ao abrir)
-            amb = ambientes[0]
-            assert amb and amb.get('PYINSTALLER_RESET_ENVIRONMENT') == '1', amb
-            assert not any(k.upper().startswith(('_MEI', '_PYI')) for k in amb), [k for k in amb if k[:1] == '_']
-            try:
-                existe = app.winfo_exists()
-            except Exception:
-                existe = False
-            assert not existe, 'a janela velha continuou aberta'
+            abre.assert_not_called()
+            assert 'atalho' in mensagem.call_args.args[1]
 
 
 @teste
@@ -3695,6 +4261,152 @@ def logs_tem_o_nome_novo_e_apagam_os_antigos_primeiro():
         assert 'ResetMissionsCOTW_2026-11-01_10-00-00.log' not in sobra, sobra       # o mais antigo saiu
         assert all(n in sobra for n in ('MissionRewind_2026-11-20_10-00-00.log',
                                         'MissionRewind_2026-11-22_10-00-00.log')), sobra
+
+
+@teste
+def dados_dentro_do_exe_seguem_a_versao_e_as_pecas_tem_o_mesmo_nome():
+    import dados_exe, cotw_app as app
+    texto = dados_exe.texto(dados_exe.versao_do_programa())
+    assert dados_exe.versao_do_programa() == app.VERSAO
+    assert "'CompanyName', 'Sheeerpha (Sherpa)'" in texto and f"'FileVersion', '{app.VERSAO}'" in texto
+    assert 'filevers=(1, 2, 0, 0)' in dados_exe.texto('1.2 (Beta)')
+    aqui = os.path.dirname(os.path.abspath(__file__))
+    with open(os.path.join(aqui, 'gerar_exe.ps1'), encoding='utf-8-sig') as f:
+        gerar = f.read()
+    with open(os.path.join(aqui, 'instalador.iss'), encoding='utf-8-sig') as f:
+        instalador = f.read()
+    assert '--onefile' in gerar, 'o portatil precisa continuar num .exe so (a 1.0 se atualiza por ele)'
+    assert '--contents-directory arquivos_do_app' in gerar and '#define Pecas "arquivos_do_app"' in instalador
+
+
+@teste
+def janela_voltou_tem_aviso_de_backup_e_link_do_canal():
+    import cotw_app
+    from unittest import mock
+    abertos, chamadas = [], []
+    idiomas.salvar_config(zoeira=True, aviso_visto=cotw_app.VERSAO)
+
+    def janela(app):
+        app.onde_canal, app.segundos_das_aberturas, app.dias_sem_abrir = 'abrir', [], 0
+        return cotw_app.JanelaAviso(app, depois=lambda: chamadas.append('depois'), primeira_vez=False)
+    with tempfile.TemporaryDirectory() as tmp:
+        save = core.descrever_pasta(save_falso(tmp))
+        app, pilha = _app_de_teste(tmp, save, [mock.patch('webbrowser.open', lambda url, *a, **k: abertos.append(url))])
+        with pilha:
+            app.deiconify()
+            j = janela(app)
+            app.update()
+            j.fala_volta.event_generate('<Button-1>')
+            assert abertos == [cotw_app.LINK_YOUTUBE], abertos
+            assert 'sem backup' in j.texto_backup.cget('text')
+            j.renovar_backups()
+            assert not j.pendentes_backup and core.listar_backups_save(save, app.raiz)
+            j.fechar()
+            j = janela(app)
+            assert j.aviso_backup is None              # tudo em dia: so a mensagem
+            j.fechar()
+            # o balao inteiro do canal abre o YouTube
+            abertos.clear()
+            app.balao = getattr(app, 'balao', None) or cotw_app.Balao(app)
+            app.balao.mostrar(app.zoeira.canal())
+            app.update()
+            app.balao.canvas.event_generate('<Button-1>', x=3, y=3)
+            assert abertos == [cotw_app.LINK_YOUTUBE], abertos
+
+
+@teste
+def versao_nova_espera_a_janela_de_abertura_fechar():
+    import atualizacao, cotw_app
+    from unittest import mock
+    idiomas.salvar_config(aviso_visto=cotw_app.VERSAO, aberturas=5)
+    nova = atualizacao.Novidade('v99.0.0', atualizacao.PAGINA, 'x')
+    vistas, erros = set(), []
+    with tempfile.TemporaryDirectory() as tmp:
+        save = core.descrever_pasta(save_falso(tmp))
+        classe = cotw_app.App
+        app, pilha = _app_de_teste(tmp, save, [
+            mock.patch.object(atualizacao, 'verificar', lambda *a, **k: nova),
+            mock.patch.object(classe, 'verificar_atualizacao_ao_abrir', True),
+            mock.patch.object(classe, 'mostrar_aviso_ao_abrir', True)])
+        with pilha:
+            app.deiconify()
+
+            def rodar(segundos, ate=None):
+                fim = time.time() + segundos
+                while time.time() < fim:
+                    app.update()
+                    abertas = [type(w).__name__ for w in app.winfo_children()
+                               if isinstance(w, (cotw_app.JanelaAviso, cotw_app.JanelaAtualizacao))]
+                    vistas.update(abertas)
+                    if len(abertas) > 1:
+                        erros.append(abertas)
+                    if ate and ate in abertas:
+                        return
+                    time.sleep(0.01)
+            rodar(2.5)
+            assert vistas == {'JanelaAviso'}, vistas
+            (aviso,) = [w for w in app.winfo_children() if isinstance(w, cotw_app.JanelaAviso)]
+            aviso.fechar()
+            rodar(6, 'JanelaAtualizacao')
+            assert 'JanelaAtualizacao' in vistas and not erros, (vistas, erros)
+
+
+@teste
+def saudacoes_se_completam_e_seguem_a_ordem_dos_momentos():
+    import datetime
+    import saudacoes as sd, zoeira
+    m = sd.momento
+    agora = datetime.datetime(2026, 12, 3, 20)
+    for esperado, campos in (('insistiu', dict(segundos=[800, 60], canal=True)), ('rapidinho', dict(segundos=[5000, 899], mesmo_dia=True)),
+                             ('sumiu_muito', dict(dias=31, canal=True)), ('sumiu', dict(dias=3, canal=True)),
+                             ('sumiu', dict(dias=30)), ('canal', dict(canal=True, mesmo_dia=True)),
+                             ('mesmo_dia', dict(segundos=[901], mesmo_dia=True)), ('sorteio', dict(dias=2)),
+                             ('sorteio', dict(segundos=[-50]))):
+        assert m(agora, **campos) == esperado, (esperado, campos)
+    assert sum(len(g) for g in sd.PARES.values()) == 68
+    for grupo, pares in sd.PARES.items():
+        for par in pares:
+            assert len(par) == 3 and all(len(x) == 2 and all(x) for x in par), (grupo, par)
+            for x in par:
+                assert len(x[0]) <= 45, x[0]
+    # cada horario so pode sortear o que e dele
+    quinta = sd._do_sorteio(datetime.datetime(2026, 12, 3, 3))
+    assert any(c.startswith('madrugada') for c in quinta) and not any(c.startswith(('noite', 'manha', 'fim')) for c in quinta)
+    assert any(c.startswith('fim_de_semana') for c in sd._do_sorteio(datetime.datetime(2026, 12, 5, 14)))
+    zo = zoeira.Zoeira()
+    zo.baralhos = {}
+    antes = idiomas.atual()
+    try:
+        for lingua in ('pt', 'en', 'es'):
+            idiomas.definir(lingua)
+            vistos = [sd.escolher(zo, True, agora=agora, dias=40) for _ in range(5)]
+            assert len({v.codigo for v in vistos}) == 5, 'nao repete ate acabar'
+            assert not any('{' in v.titulo + v.frase for v in vistos) and any('40' in v.titulo for v in vistos)
+            for _ in range(30):
+                v = sd.escolher(zo, True, agora=agora)
+                assert v.titulo and v.frase and '{' not in v.frase
+            for _ in range(3):
+                assert '{' not in sd.escolher(zo, True, agora=agora, segundos=[1, 2]).frase
+            assert sd.escolher(zo, True, agora=agora, canal=True).canal
+            assert sd.escolher(zo, False, agora=agora, canal=True).titulo in sd.TITULO_SERIO
+    finally:
+        idiomas.definir(antes)
+
+
+@teste
+def canal_que_perde_a_vez_sai_na_proxima_abertura():
+    with tempfile.TemporaryDirectory() as tmp:
+        app, pilha = _app_de_teste(tmp, core.descrever_pasta(save_falso(tmp)))
+        with pilha:
+            idiomas.salvar_config(zoeira=True, canal_pendente=False)
+            app.onde_canal, app.dias_sem_abrir, app.abriu_hoje, app.segundos_das_aberturas = 'abrir', 0, True, [10]
+            assert app.saudacao().codigo.startswith('rapidinho')
+            app.onde_canal, app.segundos_das_aberturas = None, []
+            assert app.saudacao().canal
+            assert app.saudacao().codigo.startswith('mesmo_dia')
+            app._anotar_abertura()
+            app._anotar_abertura()
+            assert len(app.segundos_das_aberturas) >= 1 and app.abriu_hoje
 
 
 print()

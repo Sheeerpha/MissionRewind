@@ -18,13 +18,10 @@ FONTE = FONTE_PADRAO
 # Estilos (Configurações > Aparência): o mesmo layout, com cores e fontes próprias, cada um em claro
 # e escuro. As fontes vão junto com o programa, na pasta "fontes" (licença SIL OFL); se não
 # carregarem, o programa usa a Segoe UI do Windows.
-ESTILOS = ('prancheta', 'minimalista')   # 1.0: Padrão ("prancheta") e Minimalista; Lodge/Rewind/Diário saíram
+ESTILOS = ('prancheta', 'minimalista')   # 1.0: Padrão ("prancheta") e Minimalista
 FONTES_DO_ESTILO = {
     'prancheta': {'claro': 'Nunito', 'escuro': 'Manrope'},
-    'minimalista': {'claro': 'Lato Light', 'escuro': 'Lato Light'},   # letra fina (nome que o Windows registra)
-    'lodge': {'claro': 'Outfit', 'escuro': 'Outfit'},
-    'rewind': {'claro': 'Space Grotesk', 'escuro': 'Space Grotesk'},
-    'diario': {'claro': 'Literata 12pt', 'escuro': 'Literata 12pt'},   # nome com que o Windows registra a Literata
+    'minimalista': {'claro': 'Lato', 'escuro': 'Lato'},
 }
 FONTES_DO_TEMA = FONTES_DO_ESTILO['prancheta']   # nome antigo
 _estilo = 'prancheta'
@@ -114,36 +111,7 @@ PALETAS_ESTILO = {
                    'destaque': '#7cc4a4', 'destaque_texto': '#0b1510', 'voltar': '#e39a5c',
                    'quente': '#d9a766', 'aviso': '#e0b057', 'erro': '#ff8a80'},
     },
-    'lodge': {   # cabana de caça: creme e latão / quase preto com latão
-        'claro': {'fundo': '#f3efe6', 'sup': '#fffcf6', 'sup2': '#ece6d8', 'borda': '#ddd3bf',
-                  'texto': '#211d16', 'fraco': '#6e6555', 'fraquinho': '#a79e8c', 'trilho': '#e1d9c8',
-                  'destaque': '#376f51', 'destaque_texto': '#ffffff', 'voltar': '#a3530f',
-                  'quente': '#835a14', 'aviso': '#955705', 'erro': '#b42318'},
-        'escuro': {'fundo': '#0d0f0e', 'sup': '#161a18', 'sup2': '#1c211e', 'borda': '#2a2f2b',
-                   'texto': '#efece4', 'fraco': '#a39b8b', 'fraquinho': '#5f5a50', 'trilho': '#2b302c',
-                   'destaque': '#5aa982', 'destaque_texto': '#0b1510', 'voltar': '#e39448',
-                   'quente': '#d0ab62', 'aviso': '#e0b057', 'erro': '#ff8a80'},
-    },
-    'rewind': {   # linha do tempo: cinza frio e verde vivo
-        'claro': {'fundo': '#f2f4f3', 'sup': '#ffffff', 'sup2': '#e8ecea', 'borda': '#d8dedb',
-                  'texto': '#141917', 'fraco': '#5c6862', 'fraquinho': '#9aa59f', 'trilho': '#dbe1de',
-                  'destaque': '#1c724d', 'destaque_texto': '#ffffff', 'voltar': '#a84f14',
-                  'quente': '#9a4f0a', 'aviso': '#955705', 'erro': '#b42318'},
-        'escuro': {'fundo': '#0f1211', 'sup': '#1a201d', 'sup2': '#202824', 'borda': '#2a332f',
-                   'texto': '#ecefe9', 'fraco': '#93a097', 'fraquinho': '#5a655f', 'trilho': '#2a332f',
-                   'destaque': '#4fae7f', 'destaque_texto': '#0b1a12', 'voltar': '#e08b3e',
-                   'quente': '#c9a45c', 'aviso': '#e0a84a', 'erro': '#ff8a80'},
-    },
-    'diario': {   # diário de campo: papel e tinta / couro escuro
-        'claro': {'fundo': '#efe8da', 'sup': '#f8f3e8', 'sup2': '#e9dfcb', 'borda': '#d8cdb6',
-                  'texto': '#2a2419', 'fraco': '#6c604c', 'fraquinho': '#a8997e', 'trilho': '#ddd1b9',
-                  'destaque': '#3d6b4f', 'destaque_texto': '#ffffff', 'voltar': '#a84f25',
-                  'quente': '#9a4c1c', 'aviso': '#865307', 'erro': '#a8321f'},
-        'escuro': {'fundo': '#1a1712', 'sup': '#231f19', 'sup2': '#2b261f', 'borda': '#3b342a',
-                   'texto': '#efe6d4', 'fraco': '#a89a83', 'fraquinho': '#6d634f', 'trilho': '#3b342a',
-                   'destaque': '#86b896', 'destaque_texto': '#13201a', 'voltar': '#e0905e',
-                   'quente': '#e0a060', 'aviso': '#e2b15c', 'erro': '#f08a7a'},
-    },
+
 }
 
 
@@ -228,7 +196,7 @@ CONTRASTE = {
     'escuro': {'texto': '#ffffff', 'fraco': '#d2d8d4', 'fraquinho': '#a9b1ab', 'borda': '#6a726c',
                'trilho': '#4a514c', 'fundo': '#000000', 'sup': '#121413', 'sup2': '#1c1f1d'},
 }
-TAMANHOS_TEXTO = (100, 125, 150)
+TAMANHOS_TEXTO = (100, 115, 125, 150)
 BASE_TEXTO = 1.0     # (numa versão de teste foi 1.25; o usuário preferiu voltar ao tamanho de antes)
 ACESSIBILIDADE_PADRAO = {'texto': 100, 'daltonismo': 'nenhum', 'contraste': False, 'menos_animacoes': False,
                          'fonte_simples': False}
@@ -242,6 +210,7 @@ def _montar_cores():
     tipo = daltonismo()
     for nome in _BASE:
         c = _cores_do_estilo(_estilo, nome)
+        c['fraquinho'] = _misturar(c['fundo'], c['texto'], 0.70)
         if ACESSIBILIDADE['contraste']:
             c.update(CONTRASTE[nome])
             if tipo == 'nenhum':
@@ -254,7 +223,7 @@ def _montar_cores():
                   'aviso_fundo': c['aviso_suave'], 'campo': c['sup'], 'campo_texto': c['texto']})
         CORES[nome] = c
     opcao = ACESSIBILIDADE['texto']
-    if opcao not in TAMANHOS_TEXTO:          # escolhas da versão de teste (115/130): a opção mais próxima
+    if opcao not in TAMANHOS_TEXTO:          # escolhas antigas ou inválidas: a opção mais próxima
         try:
             opcao = min(TAMANHOS_TEXTO, key=lambda v: abs(v - float(opcao)))
         except (TypeError, ValueError):
@@ -366,7 +335,15 @@ def px(n):
 
 
 def fonte(tamanho=10, *estilos):
-    """(família, tamanho, estilos), já com o "Tamanho do texto" da acessibilidade."""
+    """(família, tamanho, estilos), já com o "Tamanho do texto" da acessibilidade.
+
+    Nada fica menor que 10; o texto comum (10) sai em 11."""
+    tamanho = 11 if tamanho == 10 else max(10, tamanho)
+    return (FONTE, max(1, int(round(tamanho * TEXTO))), *estilos)
+
+
+def fonte_desenho(tamanho=10, *estilos):
+    """Fonte dos textos dentro dos desenhos dos tutoriais (o espaço lá é fixo)."""
     return (FONTE, max(1, int(round(tamanho * TEXTO))), *estilos)
 
 
@@ -400,6 +377,8 @@ def aplicar(raiz):
                    lightcolor=[('active', hover), ('pressed', hover)],
                    darkcolor=[('active', hover), ('pressed', hover)])
     botao('TButton', sup, texto, c['hover'], borda)
+    botao('Menu.TButton', sup, texto, c['hover'], borda)
+    estilo.configure('Menu.TButton', anchor='w', padding=(6, 6))       # ícones do menu ⚙ na mesma linha
     botao('Fundo.TButton', fundo, texto, c['hover'], borda)    # botão neutro dentro de um cartão branco
     botao('Primario.TButton', c['destaque'], c['destaque_texto'], c['destaque_hover'], c['destaque'], True)
     botao('Grande.TButton', c['destaque'], c['destaque_texto'], c['destaque_hover'], c['destaque'], True,
@@ -438,7 +417,7 @@ def aplicar(raiz):
     estilo.map('Sup.TRadiobutton', background=[('active', sup)])
     estilo.configure('Sup.TCheckbutton', background=sup, foreground=texto, font=fonte(9))
     estilo.map('Sup.TCheckbutton', background=[('active', sup)], foreground=[('active', texto)])
-    estilo.configure('Treeview', background=sup, fieldbackground=sup, foreground=texto, rowheight=24,
+    estilo.configure('Treeview', background=sup, fieldbackground=sup, foreground=texto, rowheight=int(px(24) * TEXTO),
                      bordercolor=borda, lightcolor=sup, darkcolor=sup)
     estilo.map('Treeview', background=[('selected', c['selecao'])], foreground=[('selected', texto)])
     estilo.configure('Treeview.Heading', background=fundo, foreground=c['fraco'], relief='flat',

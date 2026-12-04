@@ -91,7 +91,7 @@ class Plano:
     chave: int
     historia: list                    # missões da história (visíveis), na ordem do jogo
     indice_atual: int                 # posição da missão atual na história (== len se concluída)
-    candidatas: list = field(default_factory=list)  # posições que podem ser alvo (da mais recente para trás)
+    candidatas: list = field(default_factory=list)  # posições já feitas antes da atual (da mais recente para trás)
     missoes: dict = field(default_factory=dict)     # id -> Missao (todas do mapa presentes no save)
     dependentes: dict = field(default_factory=dict)
 
@@ -119,11 +119,16 @@ class Plano:
         return self.historia[self.candidatas[n - 1]] if 1 <= n <= self.maximo else None
 
     def conjunto(self, n):
-        """Ids que voltam ao modelo ao voltar n (o alvo e tudo que depende dele)."""
+        """Ids que voltam ao modelo ao voltar n.
+
+        n = 0: só a missão atual (e o que depende dela). n >= 1: o alvo, TODAS as missões da história
+        depois dele (na linha do tempo, tudo à direita volta, mesmo em mapas com duas histórias) e
+        tudo que depende de qualquer uma delas."""
         alvo = self.alvo(n)
         if alvo is None:
             return []
-        out, pilha = set(), [alvo.id]
+        pilha = [alvo.id] if n == 0 else [m.id for m in self.historia[self.candidatas[n - 1]:]]
+        out = set()
         while pilha:
             i = pilha.pop()
             if i in out:
@@ -203,20 +208,21 @@ def planejar(save_obj, chave):
         nao_feitas = [i for i, m in enumerate(historia) if m.estado != core.CONCLUIDA]
         atual = nao_feitas[0] if nao_feitas else len(historia)
     feitas = [i for i in range(atual - 1, -1, -1) if historia[i].estado in (core.CONCLUIDA, core.EM_ANDAMENTO)]
-    candidatas = feitas
-    if atual < len(historia):
-        # mapas com várias histórias paralelas: volta pelas missões das quais a atual depende
-        anteriores, pilha = set(), list(historia[atual].deps)
-        while pilha:
-            i = pilha.pop()
-            if i in anteriores or i not in missoes:
-                continue
-            anteriores.add(i)
-            pilha.extend(missoes[i].deps)
-        ligadas = [i for i in feitas if historia[i].id in anteriores]
-        if ligadas:
-            candidatas = ligadas
-    return Plano(chave, historia, atual, candidatas, missoes, dependentes)
+    return Plano(chave, historia, atual, feitas, missoes, dependentes)
+
+
+def _intocada(raw, arv):
+    """Nenhum registro da missão tem progresso (nada concluído, em andamento ou anotado)."""
+    return all(_u('i', raw, q + 4)[0] == 0 and raw[q + 9] == 0 and _u('5H', raw, q + VO + 16)[4] == 0
+               for q, _i, _nf in arv)
+
+
+def motivo_da_missao(save_obj, plano, posicao):
+    """Por que a missão da história nessa posição não pode ser alvo: None, 'primeira' ou 'mudou'."""
+    if posicao not in plano.candidatas:
+        return None
+    n = plano.candidatas.index(posicao) + 1
+    return motivo_do_limite(save_obj, plano, n) if problemas(save_obj, plano, n) else None
 
 
 def problemas(save_obj, plano, n):
@@ -226,10 +232,12 @@ def problemas(save_obj, plano, n):
     out = []
     for mid in plano.conjunto(n):
         modelo = d['modelos'].get(str(mid))
+        arv = arvore(save_obj.raw, presentes[mid])
+        if _intocada(save_obj.raw, arv):
+            continue                # nunca foi mexida: não há o que voltar nela
         if modelo is None:
             out.append((mid, 'sem_modelo'))
             continue
-        arv = arvore(save_obj.raw, presentes[mid])
         ids_save = [(i, nf) for _, i, nf in arv]
         ids_modelo = [(modelo[k], modelo[k + 4]) for k in range(0, len(modelo), 5)]
         if ids_save != ids_modelo:
@@ -304,8 +312,11 @@ def montar(save_obj, plano, n):
     presentes = missoes_no_save(save_obj, plano.chave)
     ids = plano.conjunto(n)
     for mid in ids:
-        modelo = d['modelos'][str(mid)]
-        for k, (q, _i, _nf) in enumerate(arvore(raw, presentes[mid])):
+        arv = arvore(raw, presentes[mid])
+        modelo = d['modelos'].get(str(mid))
+        if _intocada(raw, arv) and (modelo is None or len(modelo) != 5 * len(arv)):
+            continue
+        for k, (q, _i, _nf) in enumerate(arv):
             done, track, comp = modelo[5 * k + 1:5 * k + 4]
             struct.pack_into('<iBB', raw, q + 4, done, track, comp)
             _esvaziar_vo(raw, q)
@@ -321,6 +332,7 @@ def conferir(original, novo_bytes, raw_esperado):
     return novo
 
 
+@registro.medir('voltar missões')
 def voltar_missoes(save, chave, n, raiz_backups):
     """Faz backup das missões, volta n missões da história do mapa, confere e grava. Devolve o Backup."""
     if core.jogo_aberto():
@@ -332,7 +344,7 @@ def voltar_missoes(save, chave, n, raiz_backups):
     novo_bytes, raw_esperado, ids = montar(original, plano, n)
     conferir(original, novo_bytes, raw_esperado)
     backup = core.fazer_backup(save, raiz_backups, 'voltar', chaves=(chave,), n=n)
-    core._gravar_com_seguranca(save.arquivo, novo_bytes, lambda c: conferir(original, c, raw_esperado))
+    core.gravar_missoes(save, novo_bytes, lambda c: conferir(original, c, raw_esperado), raiz_backups, backup, 'voltar', original=original)
     core.registrar_historico(save, raiz_backups, 'voltar', chaves=(chave,), n=n)
     registro.log(f'Voltar missões: {core.nome_do_mapa(chave)}, {n} da história, {len(ids)} missões ao modelo '
                  f'({datetime.datetime.now():%H:%M:%S}).')

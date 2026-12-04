@@ -9,7 +9,12 @@ import datetime
 import errno
 import json
 import os
+import re
 import shutil
+import hashlib
+import sqlite3
+from pathlib import Path
+import tempfile
 import stat
 import struct
 import subprocess
@@ -30,9 +35,9 @@ PASTAS_SO_RENOMEAR = (PASTA_ANTIGA_4, PASTA_ANTIGA_3)   # mesma estrutura: só t
 PASTA_ANTIGA = 'COTW Reset Missoes - Backups'     # usada nas versões 1.0 e 1.1
 PASTA_ANTIGA_2 = 'COTW Reset Missoes'             # usada nas versões 1.2 a 1.5
 BACKUPS_MISSOES = 'Backups_MISSIONS'              # backups do arquivo de missões
-BACKUPS_SAVE = 'Backups_SAVE'                     # backups da pasta do save inteira
+BACKUPS_SAVE = 'Backups_FULL'                     # backups da pasta do save inteira
 PASTA_ARQUIVOS_SAVE = 'save'                      # dentro de cada backup completo: a cópia da pasta do save
-LIMITE_MISSOES = 50   # backups de missões guardados por save (o mais antigo nunca é apagado)
+LIMITE_MISSOES = 100   # backups de missões guardados por save (o mais antigo nunca é apagado)
 LIMITE_SAVE = 5       # backups do save completo guardados por save
 DIAS_PROTECAO_SAVE = 2   # o backup completo protegido (🔒) tem no máximo 2 dias: depois passa para o próximo
 DIAS_BACKUP_VELHO = 2    # backup completo com mais de 2 dias: o passo 3 sugere fazer outro
@@ -83,6 +88,24 @@ class ErroSave(Exception):
         self.caminho = caminho
 
 
+@dataclass
+class MapaEmBreve:
+    """Mapa anunciado que ainda não chegou ao jogo: só aparece na lista, sem nada para fazer."""
+    id: str            # nome dos arquivos em mapas\ (mapa_<id>.jpg, brasao_<id>.png)
+    nome: str
+    chega: datetime.date
+
+
+# A chave do mapa no save só se sabe quando ele sair: por isso não tem número aqui.
+EM_BREVE = (MapaEmBreve('goodnight', 'Goodnight Ranch', datetime.date(2026, 12, 8)),)
+
+
+def mapas_em_breve(hoje=None):
+    """Os anunciados que ainda não chegaram. No dia da chegada a tarja some sozinha."""
+    hoje = hoje or datetime.date.today()
+    return [m for m in EM_BREVE if hoje < m.chega]
+
+
 def nome_do_mapa(chave):
     if chave in MAPAS:
         return MAPAS[chave]
@@ -101,6 +124,20 @@ class InfoMapa:
     concluidas: int
     em_andamento: int
     resetado: bool = False  # missões apagadas; o jogo recria ao entrar no mapa
+
+
+def _missoes_do_jogo(chave):
+    import voltar   # aqui dentro porque voltar.py também usa este módulo
+    return voltar.dados().get(str(chave), {}).get('missoes', ())
+
+
+def _missoes_internas(chave):
+    """Ids das missões que o jogo usa por dentro e não mostra (gatilhos, epílogo, ajuda)."""
+    return {m[0] for m in _missoes_do_jogo(chave) if not m[2]}
+
+
+def _total_visivel(chave):
+    return sum(1 for m in _missoes_do_jogo(chave) if m[2])
 
 
 class Tabela:
@@ -168,6 +205,30 @@ class Tabela:
         struct.pack_into('<5H', self.raw, self.F, self.length, self.first_free,
                          self.pool, self.free_cnt, self.size)
 
+    def reativar(self, chave, indice):
+        """Religa a entrada original de uma reserva resetada, se ela ainda estiver livre."""
+        atual, anterior, vistos = self.first_free, None, set()
+        while atual != VAZIO:
+            if atual >= self.pool or atual in vistos:
+                raise ErroSave(t('erro_tabela', codigo='R2'))
+            vistos.add(atual)
+            if atual == indice:
+                break
+            anterior, atual = atual, self.nxt(atual)
+        if atual == VAZIO or not self.free_cnt or self.key(indice) != chave:
+            raise ErroSave(t('rest_reserva_incompativel'))
+        seguinte = self.nxt(indice)
+        if anterior is None:
+            self.first_free = seguinte
+        else:
+            self.set_nxt(anterior, seguinte)
+        self.set_nxt(indice, self.bucket(chave))
+        self.set_bucket(chave, indice)
+        self.free_cnt -= 1
+        self.size += 1
+        struct.pack_into('<5H', self.raw, self.F, self.length, self.first_free,
+                         self.pool, self.free_cnt, self.size)
+
     def posicoes_permitidas(self):
         """Bytes que uma remoção pode alterar (para conferir o resultado)."""
         pos = set(range(self.F, self.F + 10))
@@ -212,13 +273,18 @@ class Save:
             v = t.valor(c)
             ch_off = struct.unpack_from('<I', self.raw, v + 80)[0]
             n = struct.unpack_from('<Q', self.raw, v + 88)[0]
-            concl = andam = 0
+            concl = andam = total = 0
+            internas = _missoes_internas(k)
             if INST + ch_off + n * NODE <= len(self.raw):
                 for i in range(n):
-                    estado = self.raw[INST + ch_off + i * NODE + 9]
+                    no = INST + ch_off + i * NODE
+                    if struct.unpack_from('<i', self.raw, no)[0] in internas:
+                        continue   # o jogo não mostra esta missão
+                    total += 1
+                    estado = self.raw[no + 9]
                     concl += estado == CONCLUIDA
                     andam += estado == EM_ANDAMENTO
-            out.append(InfoMapa(k, nome_do_mapa(k), n, concl, andam))
+            out.append(InfoMapa(k, nome_do_mapa(k), total, concl, andam))
         return out
 
     def sem_mapas(self, chaves):
@@ -285,8 +351,9 @@ class PastaSave:
         return t('save_descricao', id=self.id, quando=self.quando_jogado(), pasta=self.pasta)
 
     def nome_curto(self):
-        plat = self.plataforma if self.plataforma in ('Steam', 'Epic') else t('plat_outra')
-        return t('save_nome_curto', plat=plat, id=self.id, quando=self.quando_jogado())
+        plat = self.plataforma if self.plataforma in ('Steam', 'Epic', 'Microsoft Store') else t('plat_outra')
+        return t('save_nome_curto', plat=plat, id=registro.mascarar(self.id) if self.plataforma == 'Steam' else
+                 f'{self.id[:4]}…{self.id[-4:]}' if len(self.id) >= 12 else self.id, quando=self.quando_jogado())
 
 
 def _ultimo_jogo(pasta):
@@ -343,13 +410,95 @@ def descrever_pasta(pasta):
     pid = os.path.basename(os.path.normpath(pasta))
     caminho = pasta.lower()
     steam_cloud = os.path.exists(os.path.join(pasta, 'steam_autocloud.vdf'))
-    if steam_cloud or (pid.isdigit() and pid.startswith('7656') and len(pid) == 17):
+    if 'microsoft store' in os.path.normcase(caminho).split(os.sep):
+        plat = 'Microsoft Store'
+    elif steam_cloud or (pid.isdigit() and pid.startswith('7656') and len(pid) == 17):
         plat = 'Steam'
     elif 'epic' in caminho or (len(pid) == 32 and all(ch in '0123456789abcdef' for ch in pid.lower())):
         plat = 'Epic'
     else:
         plat = 'Desconhecida'
     return PastaSave(pasta, plat, steam_cloud, _ultimo_jogo(pasta))
+
+
+_MARCA_RESTAURACAO = re.compile(r'(.+)\.anterior_tmp_([0-9]{8}-[0-9]{6}-[0-9]{6})')
+
+
+def copias_da_restauracao(alvo):
+    """Lista cópias anteriores da pasta que está ausente, sem seguir links."""
+    pai, nome = os.path.split(os.path.normpath(alvo))
+    try:
+        nomes = os.listdir(pai)
+    except OSError:
+        return []
+    return sorted((os.path.join(pai, n) for n in nomes
+                   if (m := _MARCA_RESTAURACAO.fullmatch(n)) and os.path.normcase(m[1]) == os.path.normcase(nome)
+                   and os.path.isdir(os.path.join(pai, n)) and not os.path.islink(os.path.join(pai, n))
+                   and not os.path.isjunction(os.path.join(pai, n))), reverse=True)
+
+
+def recuperar_copia_anterior(alvo, copia):
+    """Recoloca a pasta anterior somente se o jogo estiver fechado e o destino continuar ausente."""
+    if jogo_aberto():
+        raise ErroSave(t('erro_jogo_aberto'))
+    normalizar = lambda p: os.path.normcase(os.path.abspath(p))
+    candidatas = {normalizar(p) for p in copias_da_restauracao(alvo)}
+    if os.path.lexists(alvo) or normalizar(copia) not in candidatas:
+        raise ErroSave(t('rest_reserva_alterada'))
+    arquivo = os.path.join(copia, NOME_ARQUIVO)
+    if not os.path.isfile(arquivo) or os.path.islink(arquivo):
+        raise ErroSave(t('erro_backup_save_invalido'))
+    Save.abrir(arquivo)
+    renomear(copia, alvo)
+
+
+def recuperar_restauracoes_interrompidas(documentos, manuais=(), *, ignorar=()):
+    """Devolve o save anterior se a troca foi interrompida entre as duas renomeações."""
+    candidatas = {}
+
+    def registrar(pai, nome):
+        m = _MARCA_RESTAURACAO.fullmatch(nome)
+        if m:
+            alvo = os.path.normcase(os.path.abspath(os.path.join(pai, m[1])))
+            if not os.path.lexists(alvo) and normalizar_alvo(alvo) not in ignorar:
+                principais = candidatas.setdefault(alvo, set())
+                principais.add((os.path.normcase(os.path.join(pai, nome)), f'{alvo}.restaurando_tmp_{m[2]}'))
+
+    for doc in documentos:
+        raiz = os.path.join(doc, 'Avalanche Studios')
+        for pai, pastas, _ in os.walk(raiz):
+            for nome in pastas:
+                registrar(pai, nome)
+            pastas[:] = [nome for nome in pastas
+                         if nome.lower() != 'slots' and not any(x in nome for x in SUFIXOS_TMP)
+                         and not os.path.islink(os.path.join(pai, nome))
+                         and not os.path.isjunction(os.path.join(pai, nome))]
+    for salva in manuais:
+        pai, nome = os.path.split(os.path.normpath(salva))
+        try:
+            sobras = [n for n in os.listdir(pai) if n.startswith(nome + '.anterior_tmp_')]
+        except OSError:
+            continue
+        for sobra in sobras:
+            registrar(pai, sobra)
+
+    recuperadas, pendentes = [], []
+    for alvo, pares in candidatas.items():
+        pendentes.append(alvo)
+        if len(pares) != 1 or jogo_aberto():
+            continue
+        anterior, preparado = next(iter(pares))
+        if any(not os.path.isdir(p) or os.path.islink(p) or os.path.isjunction(p)
+               for p in (anterior, preparado)):
+            continue
+        try:
+            recuperar_copia_anterior(alvo, anterior)
+        except (OSError, ErroSave) as erro:
+            registro.log_erro(t('texto_cotw_core_459'), erro)
+            continue
+        recuperadas.append(alvo)
+        pendentes.pop()
+    return recuperadas, pendentes
 
 
 def encontrar_saves(documentos=None):
@@ -439,7 +588,7 @@ def preparar_pasta_do_programa(raiz):
     os.makedirs(raiz, exist_ok=True)
     _ocultar(raiz)
     if not any(os.path.exists(os.path.join(raiz, n)) for n in NOMES_LEIA_ME):
-        with open(os.path.join(raiz, t('nome_leia_me')), 'w', encoding='utf-8') as f:
+        with open(os.path.join(raiz, 'README.txt'), 'w', encoding='utf-8') as f:
             f.write(t('leia_me_pasta'))
 
 
@@ -460,11 +609,21 @@ def testar_gravacao(raiz):
 
 def pasta_do_save_no_programa(save, raiz):
     """Pasta deste save dentro da pasta do programa (ex.: 'Steam - 7656...')."""
-    if os.path.isdir(raiz):
-        for nome in os.listdir(raiz):
-            if (nome == save.id or nome.endswith(' - ' + save.id)) and os.path.isdir(os.path.join(raiz, nome)):
-                return os.path.join(raiz, nome)
-    return os.path.join(raiz, f'{save.plataforma} - {save.id}')
+    plataforma = 'Other' if save.plataforma == 'Desconhecida' else save.plataforma
+    destino = os.path.join(raiz, plataforma, save.id)
+    legado = os.path.join(raiz, f'{save.plataforma} - {save.id}')
+    if os.path.isdir(legado) and not os.path.lexists(destino):
+        try:
+            os.makedirs(os.path.dirname(destino), exist_ok=True)
+            os.rename(legado, destino)
+        except OSError as erro:
+            registro.log_erro(t('texto_cotw_core_582'), erro)
+            return legado
+    return destino
+
+
+def _pastas_legadas_save(save, raiz):
+    return [os.path.join(raiz, f'{save.plataforma} - {save.id}')]
 
 
 def pasta_backups_do_save(save, raiz):
@@ -477,7 +636,16 @@ _pasta_backups_do_save = pasta_backups_do_save
 
 def pasta_backups_save_completo(save, raiz):
     """Backups da pasta inteira do save."""
-    return os.path.join(pasta_do_save_no_programa(save, raiz), BACKUPS_SAVE)
+    pasta = pasta_do_save_no_programa(save, raiz)
+    destino = os.path.join(pasta, BACKUPS_SAVE)
+    legado = os.path.join(pasta, 'Backups_SAVE')
+    if os.path.isdir(legado) and not os.path.lexists(destino):
+        try:
+            os.rename(legado, destino)
+        except OSError as erro:
+            registro.log_erro(t('texto_cotw_core_608'), erro)
+            return legado
+    return destino
 
 
 # ---------------------------------------------------------------------------
@@ -581,8 +749,8 @@ def renomear(origem, destino):
 
 
 def _limpar_backups(lista, limite, manter=()):
-    """Apaga os backups mais antigos além do limite. O mais antigo de todos nunca é
-    apagado (é o único com o estado de antes de tudo). 'manter': pastas que não podem sair.
+    """Apaga os backups comuns mais antigos além do limite. As cópias protegidas e as
+    pastas em 'manter' são preservadas.
 
     Devolve as falhas (pasta, erro): elas são registradas no log e o programa avisa,
     em vez de falhar em silêncio."""
@@ -590,7 +758,8 @@ def _limpar_backups(lista, limite, manter=()):
     if len(lista) <= limite:
         return falhas
     do_mais_antigo = sorted(lista, key=lambda b: b.quando)
-    candidatos = [b for b in do_mais_antigo[1:] if b.pasta not in manter]
+    protegidas = {normalizar_alvo(p) for p in manter}
+    candidatos = [b for b in do_mais_antigo if not b.protegido and normalizar_alvo(b.pasta) not in protegidas]
     sobra = len(lista)
     while sobra > limite and candidatos:
         b = candidatos.pop(0)
@@ -605,9 +774,46 @@ def _limpar_backups(lista, limite, manter=()):
 
 
 def _nome_de_pasta_seguro(texto, limite=70):
-    # O Windows não aceita pontos/espaços no fim do nome; por isso '…' e não '...'.
     texto = ''.join('-' if ch in '<>:"/\\|?*' else ch for ch in texto).strip(' .')
-    return texto if len(texto) <= limite else texto[:limite - 1].rstrip(' .,') + '…'
+    return texto[:limite].rstrip(' .,')
+
+
+def _destino_backup(base, agora, titulo, filho):
+    """Reserva espaço para o conteúdo do backup no limite de caminhos do Windows."""
+    marca = agora.strftime('%Y-%m-%d %H-%M-%S')
+    limite = 70
+    unidades = lambda s: len(s.encode('utf-16-le', errors='surrogatepass')) // 2
+    if os.name == 'nt':
+        base_len = unidades(os.path.abspath(base) + os.sep)
+        limite = min(limite, 247 - base_len - unidades(filho + os.sep))
+        if limite < len(marca):
+            raise ErroSave(t('erro_caminho_backup_longo'))
+    numero = 1
+    while True:
+        sufixo = '' if numero == 1 else f' ({numero})'
+        disponivel = limite - len(sufixo)
+        if disponivel < len(marca):
+            raise ErroSave(t('erro_caminho_backup_longo'))
+        espaco = disponivel - len(marca) - 3
+        if espaco > 0 and len(titulo) > espaco and ', ' in titulo:
+            nomes = titulo.split(', ')
+            if espaco >= len(nomes) + 1:
+                largura = max(1, (espaco - 1) // len(nomes))
+                titulo_curto = '+'.join(n[:max(1, largura - 1)] for n in nomes)
+                if len(titulo_curto) > espaco:
+                    titulo_curto = ''.join(n[0] for n in nomes)
+            else:
+                titulo_curto = f'{len(nomes)} Reserves'
+        else:
+            titulo_curto = titulo
+        nome = marca if espaco <= 0 else _nome_de_pasta_seguro(f'{marca} - {titulo_curto}', disponivel)
+        if os.name == 'nt':
+            while unidades(nome + sufixo) > limite:
+                nome = nome[:-1].rstrip(' .')
+        destino = os.path.join(base, nome + sufixo)
+        if not os.path.lexists(destino):
+            return destino
+        numero += 1
 
 
 def titulo_do_backup(tipo, chaves=(), origem=None, n=None):
@@ -617,9 +823,13 @@ def titulo_do_backup(tipo, chaves=(), origem=None, n=None):
     if tipo == 'voltar' and chaves:
         if n == 0:
             return t('titulo_recomecar', mapa=nome_do_mapa(chaves[0]))
-        return t('titulo_voltar', mapa=nome_do_mapa(chaves[0]), n=n or '?')
+        if n is None:          # vários mapas de uma vez (modo dev)
+            return t('titulo_voltar_lote', mapas=', '.join(nome_do_mapa(k) for k in chaves))
+        return t('titulo_voltar', mapa=nome_do_mapa(chaves[0]), n=n)
     if tipo == 'avancar' and chaves:
-        return t('titulo_avancar', mapa=nome_do_mapa(chaves[0]), n=n or '?')
+        if n is None:
+            return t('titulo_avancar_lote', mapas=', '.join(nome_do_mapa(k) for k in chaves))
+        return t('titulo_avancar', mapa=nome_do_mapa(chaves[0]), n=n)
     if tipo == 'restauracao' and origem is not None:
         return t('titulo_restauracao', quando=idiomas.data_hora(origem))
     return t('titulo_backup')
@@ -653,17 +863,43 @@ class Backup:
         return f'{idiomas.data_hora(self.quando, segundos=True)} - {self.titulo}'
 
 
+def _instrucoes_backup(destino, save, operacao, chaves=()):
+    nome = os.path.basename(destino) + '.txt'
+    texto = t('backup_txt', save=save.nome_curto(), operacao=operacao,
+              mapas=', '.join(nome_do_mapa(k) for k in chaves) or '—')
+    caminho = os.path.abspath(os.path.join(destino, nome))
+    if os.name == 'nt' and len(caminho) >= 248:
+        if caminho.startswith('\\\\'):
+            caminho = '\\\\?\\UNC\\' + caminho[2:]
+        else:
+            caminho = '\\\\?\\' + caminho
+    try:
+        with open(caminho, 'x', encoding='utf-8') as arquivo:
+            arquivo.write(texto)
+    except FileExistsError:
+        pass
+    except OSError as erro:
+        registro.log_erro(t('texto_cotw_core_829'), erro)
+
+
+def _rotulo_pasta_missoes(chaves, tipo):
+    if len(chaves) == 1:
+        return nome_do_mapa(chaves[0])
+    if chaves:
+        return ', '.join(nome_do_mapa(k).split()[0] for k in chaves)
+    return {'reset': 'Mission Reset', 'restauracao': 'Before Restore', 'voltar': 'Before Rewind',
+            'avancar': 'Before Advance'}.get(tipo, 'Mission Backup')
+
+
+@registro.medir('backup das missões')
 def fazer_backup(save, raiz, tipo, chaves=(), origem=None, manter=(), n=None):
     preparar_pasta_do_programa(raiz)
-    destino_base = _pasta_backups_do_save(save, raiz)
+    destino_base = os.path.join(_pasta_backups_do_save(save, raiz),
+                                'Single_Reserve' if len(chaves) == 1 else 'Multi_Reserve')
     agora = datetime.datetime.now()
     titulo = titulo_do_backup(tipo, chaves, origem, n)
-    nome = _nome_de_pasta_seguro(f'{agora:%Y-%m-%d %H-%M-%S} - {titulo}')
-    destino = os.path.join(destino_base, nome)
-    repetido = 2  # contador de nome repetido (não confundir com o parâmetro n)
-    while os.path.exists(destino):
-        destino = os.path.join(destino_base, f'{nome} ({repetido})')
-        repetido += 1
+    nomes = _rotulo_pasta_missoes(chaves, tipo)
+    destino = _destino_backup(destino_base, agora, nomes, NOME_ARQUIVO)
     os.makedirs(destino)
     with open(save.arquivo, 'rb') as f:
         original = f.read()
@@ -681,18 +917,25 @@ def fazer_backup(save, raiz, tipo, chaves=(), origem=None, manter=(), n=None):
             'pasta_do_save': save.pasta, 'mapas': mapas, 'n': n}
     with open(os.path.join(destino, 'info.json'), 'w', encoding='utf-8') as f:
         json.dump(info, f, ensure_ascii=False, indent=2)
+    _instrucoes_backup(destino, save, titulo, chaves)
     registro.log(f'Backup de missões criado: {destino}')
-    falhas = _limpar_backups(listar_backups(save, raiz), LIMITE_MISSOES, manter=manter)
+    falhas = _limpar_backups(listar_backups(save, raiz), LIMITE_MISSOES, manter=(*manter, *_copias_em_uso(raiz)))
     return Backup(destino, agora, titulo, mapas, tipo, tuple(chaves), origem, falhas_limpeza=falhas, n=n)
 
 
 def listar_backups(save, raiz):
     base = _pasta_backups_do_save(save, raiz)
     out = []
-    if not os.path.isdir(base):
-        return out
-    for nome in os.listdir(base):
-        pasta = os.path.join(base, nome)
+    try:
+        protegidas = _copias_em_uso(raiz)
+    except ErroSave:
+        protegidas = None
+    raizes = {base, *(os.path.join(p, BACKUPS_MISSOES) for p in _pastas_legadas_save(save, raiz))}
+    bases = [p for raiz_missoes in sorted(raizes) for p in
+             (raiz_missoes, os.path.join(raiz_missoes, 'Single_Reserve'), os.path.join(raiz_missoes, 'Multi_Reserve'))]
+    pastas = [os.path.join(pasta, nome) for pasta in bases if os.path.isdir(pasta)
+              for nome in os.listdir(pasta)]
+    for pasta in pastas:
         if not os.path.isfile(os.path.join(pasta, NOME_ARQUIVO)):
             continue
         quando, titulo, mapas, tipo, chaves, origem, n = None, t('titulo_backup'), [], None, (), None, None
@@ -714,6 +957,19 @@ def listar_backups(save, raiz):
             pass
         if quando is None:
             quando = datetime.datetime.fromtimestamp(os.path.getmtime(pasta))
+        nome_fisico = os.path.basename(pasta)
+        legado = os.path.dirname(pasta) == base or '…' in nome_fisico or nome_fisico.endswith(' - Missions')
+        if legado and tipo is not None and protegidas is not None and normalizar_alvo(pasta) not in protegidas:
+            categoria = 'Single_Reserve' if len(chaves) == 1 else 'Multi_Reserve'
+            rotulo = _rotulo_pasta_missoes(chaves, tipo)
+            try:
+                novo = _destino_backup(os.path.join(base, categoria), quando, rotulo, NOME_ARQUIVO)
+                os.makedirs(os.path.dirname(novo), exist_ok=True)
+                os.rename(pasta, novo)
+                pasta = novo
+                _instrucoes_backup(pasta, save, titulo, chaves)
+            except (OSError, ErroSave) as erro:
+                registro.log_erro(t('texto_cotw_core_907'), erro)
         out.append(Backup(pasta, quando, titulo, mapas, tipo, chaves, origem, n=n))
     out.sort(key=lambda b: b.quando, reverse=True)
     if out:
@@ -817,7 +1073,7 @@ def migrar_pasta_antiga(raiz, documentos=None):
                     _juntar_pastas(antiga3, raiz)   # as duas existem: junta sem sobrescrever nada
                 registro.log(f'Pasta de backups renomeada: {antiga3} -> {raiz}')
             except OSError as e:
-                registro.log_erro('Não consegui renomear a pasta de backups antiga (tento de novo depois)', e)
+                registro.log_erro(t('texto_cotw_core_1011'), e)
 
         antiga = os.path.join(doc, PASTA_ANTIGA)
         if os.path.isdir(antiga):
@@ -904,6 +1160,13 @@ class BackupSave:
         return f'{base}  —  "{self.apelido}"' if self.apelido else base
 
     @property
+    def motivo_curto(self):
+        """Motivo em poucas palavras, para a lista da janela."""
+        base = t({'antes_restaurar': 'motivo_antes_restaurar', 'sobra': 'motivo_sobra',
+                  'emergencia': 'motivo_emergencia'}.get(self.tipo, 'motivo_manual'))
+        return f'{base} · "{self.apelido}"' if self.apelido else base
+
+    @property
     def pasta_arquivos(self):
         return os.path.join(self.pasta, PASTA_ARQUIVOS_SAVE)
 
@@ -950,11 +1213,12 @@ def _apagar_sem_erro(pasta):
 
 def _escrever_instrucoes(base, save):
     if not any(os.path.exists(os.path.join(base, n)) for n in NOMES_INSTRUCOES):
-        with open(os.path.join(base, t('nome_instrucoes_save')), 'w', encoding='utf-8') as f:
+        with open(os.path.join(base, 'HOW TO RESTORE MANUALLY.txt'), 'w', encoding='utf-8') as f:
             f.write(t('instrucoes_save', pasta_jogo=save.pasta, subpasta=PASTA_ARQUIVOS_SAVE))
 
 
-def fazer_backup_save_completo(save, raiz, tipo='manual', origem=None, manter=(), apelido=''):
+@registro.medir('backup do save completo')
+def fazer_backup_save_completo(save, raiz, tipo='manual', origem=None, manter=(), apelido='', renovar_protegido=False):
     """Copia a pasta inteira do save (com os 'slots') para Backups_SAVE e confere a cópia."""
     if jogo_aberto():
         raise ErroSave(t('erro_jogo_aberto'))
@@ -963,12 +1227,9 @@ def fazer_backup_save_completo(save, raiz, tipo='manual', origem=None, manter=()
     os.makedirs(base, exist_ok=True)
     _escrever_instrucoes(base, save)
     agora = datetime.datetime.now()
-    nome = _nome_de_pasta_seguro(f'{agora:%Y-%m-%d %H-%M-%S} - {titulo_do_backup_save(tipo, origem)}')
-    destino = os.path.join(base, nome)
-    n = 2
-    while os.path.exists(destino):
-        destino = os.path.join(base, f'{nome} ({n})')
-        n += 1
+    relativo = max(_arquivos_da_pasta(save.pasta), key=len, default=NOME_ARQUIVO)
+    destino = _destino_backup(base, agora, 'Full Save',
+                              os.path.join(PASTA_ARQUIVOS_SAVE, relativo))
     os.makedirs(destino)
     try:
         _copiar_pasta(save.pasta, os.path.join(destino, PASTA_ARQUIVOS_SAVE))
@@ -984,43 +1245,31 @@ def fazer_backup_save_completo(save, raiz, tipo='manual', origem=None, manter=()
             'apelido': (apelido or '').strip()[:60]}
     with open(os.path.join(destino, 'info.json'), 'w', encoding='utf-8') as f:
         json.dump(info, f, ensure_ascii=False, indent=2)
+    _instrucoes_backup(destino, save, titulo_do_backup_save(tipo, origem))
+    if renovar_protegido:
+        marcador = os.path.join(base, 'protected.json')
+        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=base, delete=False) as temporario:
+            json.dump(os.path.basename(destino), temporario)
+        try:
+            os.replace(temporario.name, marcador)
+        finally:
+            if os.path.exists(temporario.name):
+                os.unlink(temporario.name)
     registro.log(f'Backup do save completo criado: {destino} ({len(arquivos)} arquivos)')
     if tipo == 'manual':
         registrar_historico(save, raiz, 'backup_save')
-    falhas = _renovar_protegido_save(listar_backups_save(save, raiz), manter=manter)
-    falhas += _limpar_backups(listar_backups_save(save, raiz), LIMITE_SAVE, manter=manter)
+    falhas = _limpar_backups(listar_backups_save(save, raiz), LIMITE_SAVE, manter=(*manter, *_copias_em_uso(raiz)))
     return BackupSave(destino, agora, tipo, origem, tamanho, len(arquivos), falhas_limpeza=falhas,
                       apelido=info['apelido'])
 
 
-def _renovar_protegido_save(lista, manter=(), agora=None):
-    """Backups do save completo: o mais antigo (🔒) pode ter no máximo DIAS_PROTECAO_SAVE dias.
-    Passou disso, ele é apagado e a proteção passa para o próximo mais antigo.
-    Segurança: o backup mais novo nunca é apagado (nunca fica sem nenhum backup completo),
-    nem um que está em 'manter' (por exemplo, o que está sendo restaurado)."""
-    falhas = FalhasNaLimpeza()
-    agora = agora or datetime.datetime.now()
-    limite = agora - datetime.timedelta(days=DIAS_PROTECAO_SAVE)
-    ordem = sorted(lista, key=lambda b: b.quando)
-    while len(ordem) > 1 and ordem[0].quando < limite and ordem[0].pasta not in manter:
-        b = ordem.pop(0)
-        try:
-            apagar_pasta(b.pasta)
-            registro.log(f'Backup completo com mais de {DIAS_PROTECAO_SAVE} dias apagado '
-                         f'(a proteção passou para o próximo): {b.pasta}')
-        except OSError as e:
-            falhas.append((b.pasta, e))
-            registro.log(f'Não foi possível apagar o backup completo antigo {b.pasta}: {e!r}', 'ERRO')
-            break
-    return falhas
-
 def listar_backups_save(save, raiz):
     base = pasta_backups_save_completo(save, raiz)
     out = []
-    if not os.path.isdir(base):
-        return out
-    for nome in os.listdir(base):
-        pasta = os.path.join(base, nome)
+    principal = pasta_do_save_no_programa(save, raiz)
+    raizes = {base, os.path.join(principal, 'Backups_SAVE')}
+    raizes.update(os.path.join(p, n) for p in _pastas_legadas_save(save, raiz) for n in (BACKUPS_SAVE, 'Backups_SAVE'))
+    for pasta in (os.path.join(p, n) for p in sorted(raizes) if os.path.isdir(p) for n in os.listdir(p)):
         if not os.path.isdir(os.path.join(pasta, PASTA_ARQUIVOS_SAVE)):
             continue
         b = BackupSave(pasta, None)
@@ -1038,11 +1287,42 @@ def listar_backups_save(save, raiz):
             pass
         if b.quando is None:
             b.quando = datetime.datetime.fromtimestamp(os.path.getmtime(pasta))
+        elif os.path.dirname(pasta) == base and not os.path.exists(os.path.join(base, 'protected.json')):
+            nome = os.path.basename(pasta)
+            marca = b.quando.strftime('%Y-%m-%d %H-%M-%S')
+            if nome.startswith(marca + ' - ') and not nome.startswith(marca + ' - Full'):
+                try:
+                    arquivos = _arquivos_da_pasta(b.pasta_arquivos)
+                    filho = os.path.join(PASTA_ARQUIVOS_SAVE, max(arquivos, key=len, default=NOME_ARQUIVO))
+                    novo = _destino_backup(base, b.quando, 'Full Save', filho)
+                    os.rename(pasta, novo)
+                    b.pasta = novo
+                    _instrucoes_backup(novo, save, b.titulo)
+                except (OSError, ErroSave) as erro:
+                    registro.log_erro(t('texto_cotw_core_1229'), erro)
         out.append(b)
     out.sort(key=lambda x: x.quando, reverse=True)
     if out:
-        out[-1].protegido = True
+        protegido = out[-1]
+        try:
+            with open(os.path.join(base, 'protected.json'), encoding='utf-8') as arquivo:
+                nome = json.load(arquivo)
+            protegido = next((b for b in out if b.pasta == os.path.join(base, nome)), protegido)
+        except (OSError, ValueError):
+            pass
+        protegido.protegido = True
     return out
+
+
+def estado_backup_save(save, raiz):
+    backups = listar_backups_save(save, raiz)
+    if not backups:
+        return 'missing', None
+    protegido = next(b for b in backups if b.protegido)
+    limite = protegido.quando + datetime.timedelta(days=DIAS_PROTECAO_SAVE)
+    if save.ultimo_jogo and save.ultimo_jogo >= limite:
+        return 'due', backups[0].quando
+    return 'current', backups[0].quando
 
 
 def tem_backup_save(save, raiz):
@@ -1131,9 +1411,9 @@ def recolher_sobras(save, raiz):
 def limpar_excesso_de_backups(save, raiz):
     """Aplica os limites de backups (útil ao abrir o programa). Devolve as falhas."""
     falhas = FalhasNaLimpeza()
-    falhas += _limpar_backups(listar_backups(save, raiz), LIMITE_MISSOES)
-    falhas += _renovar_protegido_save(listar_backups_save(save, raiz))
-    falhas += _limpar_backups(listar_backups_save(save, raiz), LIMITE_SAVE)
+    manter = _copias_em_uso(raiz)
+    falhas += _limpar_backups(listar_backups(save, raiz), LIMITE_MISSOES, manter=manter)
+    falhas += _limpar_backups(listar_backups_save(save, raiz), LIMITE_SAVE, manter=manter)
     return falhas
 
 
@@ -1149,6 +1429,230 @@ def tamanho_dos_backups(save, raiz):
     return total
 
 
+def normalizar_alvo(pasta):
+    return os.path.normcase(os.path.abspath(pasta))
+
+
+def _sha256(arquivo):
+    with open(arquivo, 'rb') as f:
+        return hashlib.file_digest(f, 'sha256').hexdigest()
+
+
+def _impressao(pasta, completo):
+    if not os.path.isdir(pasta):
+        return None
+    if not completo:
+        arquivo = os.path.join(pasta, NOME_ARQUIVO)
+        return _sha256(arquivo) if os.path.isfile(arquivo) else None
+    arquivos = _arquivos_da_pasta(pasta)
+    return {nome: _sha256(arquivo) for nome, arquivo in sorted(arquivos.items())}
+
+
+def _diario(raiz):
+    caminho = os.path.join(raiz, 'Operations.sqlite3')
+    db = sqlite3.connect(caminho, timeout=3)
+    db.execute('PRAGMA synchronous=FULL')
+    db.execute('CREATE TABLE IF NOT EXISTS operations (target TEXT PRIMARY KEY, payload TEXT NOT NULL)')
+    return db
+
+
+def listar_operacoes(raiz):
+    if not os.path.isfile(os.path.join(raiz, 'Operations.sqlite3')):
+        return []
+    from contextlib import closing
+    with closing(_diario(raiz)) as db:
+        return [json.loads(linha[0]) for linha in db.execute('SELECT payload FROM operations ORDER BY rowid')]
+
+
+def _copias_em_uso(raiz):
+    try:
+        return {normalizar_alvo(os.path.dirname(p)) for item in listar_operacoes(raiz)
+                for p in (item['copia'], item['preparo'])}
+    except (OSError, ValueError, sqlite3.Error) as erro:
+        raise ErroSave(t('interrupcao_bloqueio')) from erro
+
+
+def _iniciar_operacao(save, raiz, completo, antes, depois, copia, preparo, acao, *, resetados=None):
+    from contextlib import closing
+    alvo = normalizar_alvo(save.pasta)
+    item = {'alvo': alvo, 'completo': completo, 'acao': acao, 'antes': antes, 'depois': depois,
+            'copia': os.path.abspath(copia), 'preparo': os.path.abspath(preparo),
+            'data': datetime.datetime.now().isoformat(timespec='seconds'), 'resetados': resetados or {}}
+    try:
+        with closing(_diario(raiz)) as db, db:
+            db.execute('INSERT INTO operations VALUES (?, ?)', (alvo, json.dumps(item)))
+    except sqlite3.Error as erro:
+        raise ErroSave(t('interrupcao_bloqueio')) from erro
+    return item
+
+
+def _concluir_operacao(raiz, item):
+    from contextlib import closing
+    with closing(_diario(raiz)) as db, db:
+        db.execute('DELETE FROM operations WHERE target=? AND payload=?',
+                   (item['alvo'], json.dumps(item)))
+    preparo = item['preparo']
+    if not item['completo'] and os.path.isfile(preparo):
+        try:
+            os.unlink(preparo)
+        except OSError as erro:
+            registro.log_erro('Remoção do arquivo de recuperação pendente', erro)
+
+
+def estado_operacao(item):
+    atual = _impressao(item['alvo'], item['completo'])
+    if atual == item['depois']:
+        return 'verificada', atual
+    if atual == item['antes']:
+        return 'sem_alterar', atual
+    return ('pendente' if atual is None else 'mudou'), atual
+
+
+def confirmar_operacao(raiz, item):
+    if estado_operacao(item)[0] != 'verificada':
+        raise ErroSave(t('rest_reserva_alterada'))
+    if resetados := item.get('resetados'):
+        save = descrever_pasta(item['alvo'])
+        registro_mapas = _ler_registro(save, raiz)
+        for chave, total in resetados.items():
+            registro_mapas[chave] = {'total': total, 'quando': item['data']}
+        _gravar_registro(save, raiz, registro_mapas)
+    try:
+        _concluir_operacao(raiz, item)
+    except sqlite3.Error as erro:
+        raise ErroSave(t('interrupcao_bloqueio')) from erro
+
+
+def _encerrar_se_inalterada(raiz, item):
+    try:
+        if estado_operacao(item)[0] == 'sem_alterar':
+            _concluir_operacao(raiz, item)
+    except (OSError, sqlite3.Error) as erro:
+        registro.log_erro('Diário mantido para verificar a operação na próxima abertura', erro)
+
+
+def _desistir_antes_de_gravar(raiz, item):
+    """Cancelou antes de tocar no save (o jogo abriu ou mexeu nele): apaga a anotação da operação."""
+    try:
+        _concluir_operacao(raiz, item)
+    except (OSError, sqlite3.Error) as erro:
+        registro.log_erro('Não foi possível encerrar a operação cancelada', erro)
+
+
+def limpar_restos_de_operacoes(raiz):
+    """Apaga os arquivos '.prepared' e 'Recovery-*.adf' que nenhuma operação pendente usa mais."""
+    try:
+        usados = {normalizar_alvo(p) for item in listar_operacoes(raiz) for p in (item['copia'], item['preparo'])}
+        nomes = os.listdir(raiz)
+    except (OSError, ValueError, sqlite3.Error):
+        return 0
+    apagados = 0
+    for nome in nomes:
+        if not ((nome.startswith('Missions-') and nome.endswith('.prepared'))
+                or (nome.startswith('Recovery-') and nome.endswith('.adf'))):
+            continue
+        caminho = os.path.join(raiz, nome)
+        try:
+            # a cópia 'Recovery' é o save que estava em uso na hora da recuperação: fica 30 dias
+            dias = 30 if nome.startswith('Recovery-') else 1
+            velho = time.time() - os.path.getmtime(caminho) > dias * 24 * 3600
+            if velho and os.path.isfile(caminho) and normalizar_alvo(caminho) not in usados:
+                os.unlink(caminho)
+                apagados += 1
+        except OSError as erro:
+            registro.log_erro(f'Não foi possível apagar a sobra {nome}', erro)
+    return apagados
+
+
+def gravar_missoes(save, conteudo, conferir, raiz, backup, acao, *, original=None):
+    """Registra o antes e o resultado conferível antes de trocar o arquivo de missões."""
+    conferir(conteudo)
+    anterior = _sha256(backup.arquivo)
+    Save.abrir(backup.arquivo)
+    if original is not None and hashlib.sha256(original.dados).hexdigest() != anterior:
+        raise ErroSave(t('rest_reserva_alterada'))
+    esperado = hashlib.sha256(conteudo).hexdigest()
+    with tempfile.NamedTemporaryFile(dir=raiz, prefix='Missions-', suffix='.prepared', delete=False) as f:
+        f.write(conteudo)
+        f.flush()
+        os.fsync(f.fileno())
+        preparo = f.name
+    try:
+        resetados = ({str(m['chave']): m['total'] for m in backup.mapas if m['chave'] in backup.chaves}
+                     if acao == 'reset' else None)
+        item = _iniciar_operacao(save, raiz, False, anterior, esperado, backup.arquivo, preparo, acao,
+                                 resetados=resetados)
+    except (OSError, ErroSave, sqlite3.Error):
+        os.unlink(preparo)
+        raise
+    if jogo_aberto() or _impressao(item['alvo'], False) != anterior:
+        _desistir_antes_de_gravar(raiz, item)     # nada foi gravado: não deixa pendência
+        raise ErroSave(t('rest_reserva_alterada'))
+    try:
+        _gravar_com_seguranca(save.arquivo, conteudo, conferir)
+    except (OSError, ErroSave):
+        _encerrar_se_inalterada(raiz, item)
+        raise
+    confirmar_operacao(raiz, item)
+
+
+@registro.medir('recuperar operação interrompida')
+def resolver_operacao(raiz, item, estado_exibido, *, retomar=False):
+    if item not in listar_operacoes(raiz) or jogo_aberto():
+        raise ErroSave(t('rest_reserva_alterada'))
+    estado, atual = estado_operacao(item)
+    if atual != estado_exibido or (retomar and estado != 'sem_alterar'):
+        raise ErroSave(t('rest_reserva_alterada'))
+    alvo, completo = item['alvo'], item['completo']
+    origem = item['preparo'] if retomar else item['copia']
+    esperado = item['depois'] if retomar else item['antes']
+    preservar_atual = not retomar and estado == 'mudou'
+    if completo:
+        if _impressao(origem, True) != esperado:
+            raise ErroSave(t('erro_backup_save_invalido'))
+        Save.abrir(os.path.join(origem, NOME_ARQUIVO))
+        marca = datetime.datetime.now().strftime('%Y%m%d-%H%M%S-%f')
+        preparado = f'{alvo}.restaurando_tmp_{marca}'
+        anterior = f'{alvo}.anterior_tmp_{marca}'
+        _copiar_pasta(origem, preparado)
+        if jogo_aberto() or _impressao(alvo, True) != atual:
+            raise ErroSave(t('rest_reserva_alterada'))
+        if os.path.lexists(alvo):
+            renomear(alvo, anterior)
+        try:
+            renomear(preparado, alvo)
+            if _impressao(alvo, True) != esperado:
+                raise ErroSave(t('erro_pos_gravacao'))
+        except (OSError, ErroSave):
+            if not os.path.lexists(alvo) and os.path.isdir(anterior):
+                renomear(anterior, alvo)
+            raise
+        if not preservar_atual:
+            _apagar_sem_erro(anterior)
+    else:
+        if _sha256(origem) != esperado:
+            raise ErroSave(t('erro_backup_save_invalido'))
+        conteudo = Path(origem).read_bytes()
+        Save(conteudo)
+        arquivo = os.path.join(alvo, NOME_ARQUIVO)
+        if preservar_atual:
+            with tempfile.NamedTemporaryFile(dir=raiz, prefix='Recovery-', suffix='.adf', delete=False) as f:
+                with open(arquivo, 'rb') as atual_file:
+                    shutil.copyfileobj(atual_file, f)
+                f.flush()
+                os.fsync(f.fileno())
+        if jogo_aberto() or _impressao(alvo, False) != atual:
+            raise ErroSave(t('rest_reserva_alterada'))
+        _gravar_com_seguranca(arquivo, conteudo, Save)
+        if _impressao(alvo, False) != esperado:
+            raise ErroSave(t('erro_pos_gravacao'))
+    if retomar:
+        confirmar_operacao(raiz, item)
+    else:
+        _concluir_operacao(raiz, item)
+
+
+@registro.medir('restaurar save completo')
 def restaurar_save_completo(save, backup, raiz):
     """Devolve a pasta inteira do save a partir de um backup completo.
 
@@ -1163,8 +1667,9 @@ def restaurar_save_completo(save, backup, raiz):
     if not os.path.isdir(backup.pasta_arquivos):
         raise ErroSave(t('erro_backup_save_invalido'))
     arquivo_missoes = os.path.join(backup.pasta_arquivos, NOME_ARQUIVO)
-    if os.path.isfile(arquivo_missoes):
-        Save.abrir(arquivo_missoes)  # garante que o arquivo de missões do backup é válido
+    if not os.path.isfile(arquivo_missoes):
+        raise ErroSave(t('erro_backup_save_invalido'))
+    Save.abrir(arquivo_missoes)
     registro.log(f'Restaurar save completo: {save.pasta} <- {backup.pasta}')
     recolher_sobras(save, raiz)      # não bloqueia: só arruma o que der
     antes = fazer_backup_save_completo(save, raiz, 'antes_restaurar', origem=backup.quando,
@@ -1178,10 +1683,19 @@ def restaurar_save_completo(save, backup, raiz):
     except Exception:
         _apagar_sem_erro(novo)
         raise
+    estado_anterior = _impressao(antes.pasta_arquivos, True)
+    estado_novo = _impressao(novo, True)
+    item = _iniciar_operacao(save, raiz, True, estado_anterior, estado_novo, antes.pasta_arquivos,
+                             backup.pasta_arquivos, 'save')
+    if jogo_aberto() or _impressao(alvo, True) != estado_anterior:
+        _apagar_sem_erro(novo)
+        _desistir_antes_de_gravar(raiz, item)     # o save não foi tocado: não deixa pendência
+        raise ErroSave(t('rest_reserva_alterada'))
     try:
         renomear(alvo, anterior)
     except OSError as e:
         _apagar_sem_erro(novo)
+        _encerrar_se_inalterada(raiz, item)
         registro.log_erro(f'Não foi possível renomear o save {alvo}', e)
         raise ErroSave(t('erro_pasta_em_uso', erro=e), original=e, caminho=alvo)
     try:
@@ -1197,13 +1711,15 @@ def restaurar_save_completo(save, backup, raiz):
             registro.log_erro(f'NÃO FOI POSSÍVEL DESFAZER. O save original está em {anterior}', e2)
             raise ErroSave(t('erro_desfazer_falhou', pasta=anterior, erro=e2), original=e2, caminho=anterior)
         _apagar_sem_erro(novo)
-        registro.log('Restauração desfeita: o save voltou a ficar como estava.')
+        _encerrar_se_inalterada(raiz, item)
+        registro.log(t('texto_cotw_core_1406'))
         if isinstance(e, ErroSave):
             raise
         raise ErroSave(t('erro_pasta_em_uso', erro=e), original=e, caminho=alvo)
     if not _apagar_sem_erro(anterior):
         antes.sobra_nao_apagada = anterior   # fica guardada como backup na próxima vez
-    registro.log('Save completo restaurado com sucesso.')
+    confirmar_operacao(raiz, item)
+    registro.log(t('texto_cotw_core_1412'))
     registrar_historico(save, raiz, 'restaurar_save', origem=backup.quando)
     return antes
 
@@ -1235,6 +1751,7 @@ def _gravar_com_seguranca(destino, conteudo, conferir):
             raise ErroSave(t('erro_pos_gravacao'))
 
 
+@registro.medir('resetar mapas')
 def resetar_mapas(save, chaves, raiz_backups):
     """Faz backup, gera o novo arquivo, confere e substitui. Devolve o Backup."""
     if jogo_aberto():
@@ -1246,17 +1763,9 @@ def resetar_mapas(save, chaves, raiz_backups):
     novo_bytes, raw_esperado = original.sem_mapas(chaves)
     conferir_resultado(original, novo_bytes, raw_esperado, chaves)
     backup = fazer_backup(save, raiz_backups, 'reset', chaves=chaves)
-    _gravar_com_seguranca(save.arquivo, novo_bytes,
-                          lambda c: conferir_resultado(original, c, raw_esperado, chaves))
+    gravar_missoes(save, novo_bytes, lambda c: conferir_resultado(original, c, raw_esperado, chaves),
+                   raiz_backups, backup, 'reset', original=original)
     registrar_historico(save, raiz_backups, 'reset', chaves=chaves)
-    totais = {m.chave: m.total for m in original.mapas()}
-    try:
-        reg = _ler_registro(save, raiz_backups)
-        for k in chaves:
-            reg[str(k)] = {'total': totais[k], 'quando': datetime.datetime.now().isoformat(timespec='seconds')}
-        _gravar_registro(save, raiz_backups, reg)
-    except (OSError, ValueError):
-        pass  # a anotação é só para a lista; o reset já deu certo
     return backup
 
 
@@ -1284,8 +1793,16 @@ def _ler_registro(save, raiz_backups):
 def _gravar_registro(save, raiz_backups, reg):
     caminho = _arquivo_registro(save, raiz_backups)
     os.makedirs(os.path.dirname(caminho), exist_ok=True)
-    with open(caminho, 'w', encoding='utf-8') as f:
+    with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=os.path.dirname(caminho), delete=False) as f:
         json.dump(reg, f, ensure_ascii=False, indent=2)
+        f.flush()
+        os.fsync(f.fileno())
+        temporario = f.name
+    try:
+        os.replace(temporario, caminho)
+    finally:
+        if os.path.exists(temporario):
+            os.unlink(temporario)
 
 
 def mapas_para_mostrar(save, raiz_backups):
@@ -1299,6 +1816,9 @@ def mapas_para_mostrar(save, raiz_backups):
         try:
             k = int(chave_txt)
             total = int(info.get('total', 0))
+            visiveis = _total_visivel(k)
+            if visiveis:
+                total = min(total, visiveis)   # anotações antigas contavam também as missões internas
         except (ValueError, AttributeError, TypeError):
             continue
         if k in presentes:
@@ -1393,7 +1913,7 @@ def registrar_historico(save, raiz, acao, chaves=(), n=None, origem=None):
         with open(caminho, 'w', encoding='utf-8') as f:
             json.dump(dados, f, ensure_ascii=False, indent=1)
     except Exception as e:
-        registro.log_erro('Não foi possível anotar o histórico', e)
+        registro.log_erro(t('texto_cotw_core_1602'), e)
 
 
 def texto_do_historico(item):
@@ -1412,9 +1932,16 @@ def texto_do_historico(item):
     if acao == 'voltar':
         n = item.get('n')
         mapa = nome_do_mapa(chaves[0]) if chaves else '?'
-        return t('hist_recomecar', mapa=mapa) if n == 0 else t('hist_voltar', n=n if n is not None else '?', mapa=mapa)
+        return t('hist_recomecar', mapa=mapa) if n == 0 else (t('hist_voltar_lote', mapas=nomes) if n is None
+                                                                     else t('hist_voltar', n=n, mapa=mapa))
+    if acao == 'avancar_secundarias':
+        return t('hist_avancar_secundarias', n=item.get('n') or '?', mapa=nomes or '?')
     if acao == 'avancar':
-        return t('hist_avancar', n=item.get('n') or '?', mapa=nome_do_mapa(chaves[0]) if chaves else '?')
+        if item.get('n') is None:
+            return t('hist_avancar_lote', mapas=nomes)
+        return t('hist_avancar', n=item['n'], mapa=nome_do_mapa(chaves[0]) if chaves else '?')
+    if acao == 'restaurar_reserva':
+        return t('hist_restaurar_reserva', mapa=nomes, quando=origem or '?')
     if acao == 'restaurar_missoes':
         return t('hist_restaurar_missoes', quando=origem or '?')
     if acao == 'backup_save':
@@ -1424,6 +1951,396 @@ def texto_do_historico(item):
     return acao
 
 
+# --- restauração de uma reserva num arquivo que o jogo já reorganizou ---
+
+def _recusar(ok):
+    if not ok:
+        raise ErroSave(t('rest_reserva_incompativel'))
+
+
+def _ler_tabela(raw, p, tamanho_da_entrada):
+    """(buckets, nº de buckets, entradas, capacidade) de uma tabela; confere a memória dela."""
+    buckets, entradas = struct.unpack_from('<I4xI', raw, p)
+    largura, _, capacidade, _, _ = struct.unpack_from('<5H', raw, p + 16)
+    mem_b, mem_bn, mem_e, mem_en = struct.unpack_from('<I4xQI4xQ', raw, p + 32)
+    _recusar(largura and INST + buckets + 2 * largura <= len(raw))
+    _recusar(INST + entradas + tamanho_da_entrada * capacidade <= len(raw) and (entradas or not capacidade))
+    _recusar(mem_b in (0, buckets) and mem_e in (0, entradas))
+    _recusar(mem_bn in (0, largura) and mem_en == capacidade)
+    return buckets, largura, entradas, capacidade
+
+
+def _conteudo_da_reserva(raw, raiz):
+    """A reserva inteira sem os endereços: serve para comparar duas cópias em lugares diferentes."""
+    def tabela(p, entrada):
+        buckets, largura, entradas, capacidade = _ler_tabela(raw, p, entrada)
+        pos = INST + entradas
+        if entrada == 200:
+            dentro = [(bytes(raw[pos + 200 * j:pos + 200 * j + 8]),
+                       [tabela(pos + 200 * j + 8 + 64 * k, tam) for k, tam in enumerate((12, 8, 12))])
+                      for j in range(capacidade)]
+        else:
+            dentro = bytes(raw[pos:pos + entrada * capacidade])
+        return (bytes(raw[p + 16:p + 32]), bytes(raw[INST + buckets:INST + buckets + 2 * largura]), dentro)
+
+    def no(p, fundo):
+        _recusar(fundo < 60 and INST <= p <= len(raw) - NODE)
+        off, n = struct.unpack_from('<I4xQ', raw, p + 80)
+        _recusar(n <= (len(raw) - INST - off) // NODE)
+        return (bytes(raw[p:p + 16]), tabela(p + 16, 200),
+                [no(INST + off + NODE * j, fundo + 1) for j in range(n)])
+    return no(raiz, 0)
+
+
+def _ids_das_missoes(raw, raiz):
+    off, n = struct.unpack_from('<I4xQ', raw, raiz + 80)
+    _recusar(n <= (len(raw) - INST - off) // NODE)
+    return [struct.unpack_from('<i', raw, INST + off + NODE * j)[0] for j in range(n)]
+
+
+def _tamanho_dos_dados(raw):
+    """Tamanho da instância. Logo depois dela o jogo grava 8 bytes: onde começa a corrente (12)."""
+    cab = struct.unpack_from('<4s10I', raw, B)
+    _recusar(cab[1] == 4 and cab[2] == 1 and cab[10] + B == len(raw) and B + cab[3] + 24 <= len(raw))
+    _, _, off, tam = struct.unpack_from('<4I', raw, B + cab[3])
+    _recusar(off == INST - B and off + tam + 8 == cab[3])
+    _recusar(struct.unpack_from('<Q', raw, INST + tam)[0] == 12)
+    return tam
+
+
+def _corrente_de_ponteiros(raw):
+    """Onde ficam os endereços que o jogo corrige ao abrir o save.
+
+    Cada endereço tem 4 bytes com o destino e 4 bytes com a distância até o próximo endereço (0 = fim).
+    Um endereço fora da corrente faz o jogo travar."""
+    tam = _tamanho_dos_dados(raw)
+    pos, out = 8, []
+    while True:
+        _recusar(pos + 8 <= tam)
+        destino, distancia = struct.unpack_from('<II', raw, INST + pos)
+        _recusar(destino < tam)
+        out.append(pos)
+        if not distancia:
+            return out
+        _recusar(distancia >= 8)
+        pos += distancia
+
+
+def _ponteiros_vivos(raw):
+    """Os endereços em uso (os que não são zero), de todas as reservas."""
+    vivos = set()
+
+    def anotar(p):
+        if struct.unpack_from('<I', raw, p)[0]:
+            vivos.add(p - INST)
+
+    def tabela(p, entrada):
+        _, _, entradas, capacidade = _ler_tabela(raw, p, entrada)
+        for d in (0, 8, 32, 48):
+            anotar(p + d)
+        if entrada == 200:
+            for j in range(capacidade):
+                for k, tam in enumerate((12, 8, 12)):
+                    tabela(INST + entradas + 200 * j + 8 + 64 * k, tam)
+
+    def no(p, fundo):
+        _recusar(fundo < 60 and INST <= p <= len(raw) - NODE)
+        tabela(p + 16, 200)
+        anotar(p + 80)
+        off, n = struct.unpack_from('<I4xQ', raw, p + 80)
+        _recusar(n <= (len(raw) - INST - off) // NODE)
+        for j in range(n):
+            no(INST + off + NODE * j, fundo + 1)
+
+    for d in (8, 16, 40, 56):
+        anotar(INST + d)
+    tab = Tabela(raw)
+    for _, i in tab.entradas():
+        no(tab.valor(i), 0)
+    return vivos
+
+
+def _corrente_inteira(raw):
+    return _ponteiros_vivos(raw) <= set(_corrente_de_ponteiros(raw))
+
+
+class _Transporte:
+    """Copia a reserva do backup para o fim dos dados do save atual e acerta os endereços."""
+
+    def __init__(self, origem, destino):
+        self.origem = origem
+        self.tam = _tamanho_dos_dados(destino)
+        cab = struct.unpack_from('<4s10I', destino, B)
+        self.inst_tab = cab[3]
+        self.corrente = set(_corrente_de_ponteiros(destino))
+        _recusar(_ponteiros_vivos(destino) <= self.corrente)
+        # o que vem depois dos dados (lista de instâncias, tipos e nomes) só anda para a frente
+        _recusar(all(not cab[i] or cab[i] >= self.inst_tab for i in (5, 7, 9)))
+        self.cab = cab
+        self.corpo = bytearray(destino[:INST + self.tam])
+        self.fim = bytes(destino[INST + self.tam:B + self.inst_tab])
+        self.cauda = bytearray(destino[B + self.inst_tab:])
+        self.feitos = {}
+
+    def reservar(self, tamanho, origem=0):
+        """Lugar novo com o mesmo alinhamento do endereço original."""
+        while (len(self.corpo) - INST - origem) % 16:
+            self.corpo.append(0)
+        lugar = len(self.corpo) - INST
+        self.corpo += bytes(tamanho)
+        return lugar
+
+    def bloco(self, origem, tamanho):
+        if (origem, tamanho) not in self.feitos:
+            lugar = self.reservar(tamanho, origem)
+            self.corpo[INST + lugar:INST + lugar + tamanho] = self.origem[INST + origem:INST + origem + tamanho]
+            self.feitos[origem, tamanho] = lugar
+        return self.feitos[origem, tamanho]
+
+    def ponteiro(self, p, valor):
+        struct.pack_into('<I', self.corpo, p, valor)
+
+    def tabela(self, velha, nova, entrada):
+        buckets, largura, entradas, capacidade = _ler_tabela(self.origem, velha, entrada)
+        memoria_b, memoria_e = (struct.unpack_from('<I', self.origem, velha + d)[0] for d in (32, 48))
+        novo_b = self.bloco(buckets, 2 * largura)
+        novo_e = 0
+        if capacidade:
+            _recusar((entradas, entrada * capacidade) not in self.feitos)
+            novo_e = self.bloco(entradas, entrada * capacidade)
+            if entrada == 200:
+                for j in range(capacidade):
+                    for k, tam in enumerate((12, 8, 12)):
+                        d = 200 * j + 8 + 64 * k
+                        self.tabela(INST + entradas + d, INST + novo_e + d, tam)
+        self.ponteiro(nova, novo_b)
+        self.ponteiro(nova + 8, novo_e)
+        self.ponteiro(nova + 32, novo_b if memoria_b else 0)
+        self.ponteiro(nova + 48, novo_e if memoria_e else 0)
+
+    def no(self, velho, novo, fundo=0):
+        _recusar(fundo < 60)
+        self.tabela(velho + 16, novo + 16, 200)
+        off, n = struct.unpack_from('<I4xQ', self.origem, velho + 80)
+        _recusar(n <= (len(self.origem) - INST - off) // NODE)
+        if not n:
+            self.ponteiro(novo + 80, 0)
+            return
+        _recusar((off, n * NODE) not in self.feitos)
+        lugar = self.bloco(off, n * NODE)
+        self.ponteiro(novo + 80, lugar)
+        for j in range(n):
+            self.no(INST + off + NODE * j, INST + lugar + NODE * j, fundo + 1)
+
+    def terminar(self, raiz):
+        while (len(self.corpo) - INST - self.tam) % 16:
+            self.corpo.append(0)
+        anda = len(self.corpo) - INST - self.tam
+        for i in (3, 5, 7, 9, 10):
+            if self.cab[i]:
+                struct.pack_into('<I', self.corpo, B + 4 * i, self.cab[i] + anda)
+        # a instância passa a ir até o fim dos dados novos
+        struct.pack_into('<I', self.cauda, 12, len(self.corpo) - INST)
+        raw = self.corpo + self.fim + self.cauda
+        # refaz a corrente: os endereços de antes (menos os do registro trocado) e os novos, em ordem
+        raiz -= INST
+        ordem = sorted({p for p in self.corrente if not raiz <= p < raiz + NODE} | _ponteiros_vivos(raw))
+        _recusar(ordem[0] == 8 and all(b - a >= 8 for a, b in zip(ordem, ordem[1:])))
+        for a, b in zip(ordem, ordem[1:] + [ordem[-1]]):
+            struct.pack_into('<I', raw, INST + a + 4, b - a)
+        return raw
+
+
+def _aumentar_campaigns(tr, chave):
+    """Tabela dos mapas sem lugar livre: monta outra, com um lugar a mais, no fim dos dados."""
+    raw = tr.corpo
+    tab = Tabela(raw)
+    entradas = tab.entradas()
+    _recusar(tab.size == tab.pool and tab.free_cnt == 0)
+    novo_total = tab.pool + 1
+    lugar_e = tr.reservar(ENTRY * novo_total, tab.chain_off - INST)
+    raw[INST + lugar_e:INST + lugar_e + ENTRY * tab.pool] = raw[tab.chain_off:tab.chain_off + ENTRY * tab.pool]
+    lugar_b = tr.reservar(2 * novo_total, tab.idx_off - INST)
+    cadeia = [VAZIO] * novo_total
+    for k, i in entradas + [(chave, tab.pool)]:
+        struct.pack_into('<iH', raw, INST + lugar_e + ENTRY * i, k, cadeia[k % novo_total])
+        cadeia[k % novo_total] = i
+    struct.pack_into(f'<{novo_total}H', raw, INST + lugar_b, *cadeia)
+    campos = INST + 8
+    tr.ponteiro(campos, lugar_b)
+    tr.ponteiro(campos + 8, lugar_e)
+    struct.pack_into('<5H', raw, campos + 16, novo_total, VAZIO, novo_total, 0, novo_total)
+    tr.ponteiro(campos + 32, lugar_b)
+    struct.pack_into('<Q', raw, campos + 40, novo_total)
+    tr.ponteiro(campos + 48, lugar_e)
+    struct.pack_into('<Q', raw, campos + 56, novo_total)
+    return tab.pool
+
+
+def _transportar_reserva(original, historico, chave):
+    """Restaura a reserva mesmo que o jogo tenha reorganizado o arquivo depois do backup."""
+    anteriores, atuais = dict(historico.tabela.entradas()), dict(original.tabela.entradas())
+    _recusar(chave in anteriores)
+    velha = historico.tabela.valor(anteriores[chave])
+    if chave in atuais:
+        # o jogo trava com missão faltando: a lista de missões precisa ser a mesma
+        _recusar(_ids_das_missoes(original.raw, original.tabela.valor(atuais[chave]))
+                 == _ids_das_missoes(historico.raw, velha))
+    tr = _Transporte(historico.raw, original.raw)
+    if chave in atuais:
+        indice = atuais[chave]
+    else:
+        tab = Tabela(tr.corpo)
+        if tab.first_free != VAZIO and tab.free_cnt:
+            indice = tab.first_free
+            _recusar(indice < tab.pool)
+            struct.pack_into('<i', tr.corpo, tab.chain_off + ENTRY * indice, chave)
+            tab.reativar(chave, indice)
+        else:
+            indice = _aumentar_campaigns(tr, chave)
+    nova = Tabela(tr.corpo).valor(indice)
+    tr.corpo[nova:nova + NODE] = historico.raw[velha:velha + NODE]
+    tr.no(velha, nova)
+    raw = tr.terminar(nova)
+    conteudo = montar_arquivo(original.cabecalho, raw)
+
+    # confere: a reserva ficou igual à do backup e as outras continuam iguais às de agora
+    novo = Save(conteudo)
+    onde = dict(novo.tabela.entradas())
+    if novo.raw != raw or sorted(onde) != sorted(set(atuais) | {chave}) or not _corrente_inteira(novo.raw):
+        raise ErroSave(t('erro_conferencia', codigo='R4'))
+    for k, i in onde.items():
+        fonte = historico if k == chave else original
+        esperado = _conteudo_da_reserva(fonte.raw, fonte.tabela.valor((anteriores if k == chave else atuais)[k]))
+        if _conteudo_da_reserva(novo.raw, novo.tabela.valor(i)) != esperado:
+            raise ErroSave(t('erro_conferencia', codigo='R5'))
+    return conteudo
+
+
+def montar_restauracao_reserva(original, historico, chave):
+    """Restaura uma reserva: no mesmo lugar, se der; senão, levando os dados para um lugar novo."""
+    try:
+        conteudo = _restaurar_no_lugar(original, historico, chave)
+        novo = Save(conteudo)
+        onde, era = dict(novo.tabela.entradas()), dict(historico.tabela.entradas())
+        # as anotações guardam outros endereços: só vale se a reserva inteira ficou igual à do backup
+        if _conteudo_da_reserva(novo.raw, novo.tabela.valor(onde[chave])) == _conteudo_da_reserva(
+                historico.raw, historico.tabela.valor(era[chave])) and _corrente_inteira(novo.raw):
+            return conteudo
+    except (ErroSave, struct.error):
+        pass
+    try:
+        return _transportar_reserva(original, historico, chave)
+    except (struct.error, RecursionError, MemoryError) as e:
+        raise ErroSave(t('rest_reserva_incompativel'), original=e)
+
+
+def _restaurar_no_lugar(original, historico, chave):
+    """Restaura a reserva quando o layout de seus registros continua compatível."""
+    tabela, antiga = original.tabela, historico.tabela
+    atuais = dict(tabela.entradas())
+    anteriores = dict(antiga.entradas())
+    indice = anteriores.get(chave)
+    if indice is None or indice >= tabela.pool or tabela.key(indice) != chave:
+        raise ErroSave(t('rest_reserva_incompativel'))
+    if chave in atuais and atuais[chave] != indice:
+        raise ErroSave(t('rest_reserva_incompativel'))
+    if indice in {i for k, i in atuais.items() if k != chave}:
+        raise ErroSave(t('rest_reserva_incompativel'))
+
+    origem, destino = historico.raw, original.raw
+
+    def regioes(raw, raiz):
+        """Localiza os registros e as tabelas de anotações da reserva."""
+        pilha, visitados, intervalos = [raiz], set(), {}
+        while pilha:
+            pos = pilha.pop()
+            if pos in visitados or not INST <= pos <= len(raw) - NODE:
+                raise ErroSave(t('rest_reserva_incompativel'))
+            visitados.add(pos)
+            off, n = struct.unpack_from('<I4xQ', raw, pos + 80)
+            base = INST + off
+            if n > (len(raw) - base) // NODE and n:
+                raise ErroSave(t('rest_reserva_incompativel'))
+            pilha.extend(base + j * NODE for j in range(n))
+            tab = pos + 16
+            buckets, entradas = struct.unpack_from('<I4xI', raw, tab)
+            largura, _, capacidade, _, _ = struct.unpack_from('<5H', raw, tab + 16)
+            estruturas = [(pos, 0, NODE)]
+            for endereco, tamanho in ((buckets, 2 * largura), (entradas, 200 * capacidade)):
+                if tamanho:
+                    inicio = INST + endereco
+                    if not endereco or inicio + tamanho > len(raw):
+                        raise ErroSave(t('rest_reserva_incompativel'))
+                    estruturas.append((inicio, 1, tamanho))
+            for inicio, tipo, tamanho in estruturas:
+                if inicio in intervalos:
+                    raise ErroSave(t('rest_reserva_incompativel'))
+                intervalos[inicio] = (tipo, tamanho)
+        return intervalos
+
+    raiz = tabela.valor(indice)
+    if raiz != antiga.valor(indice):
+        raise ErroSave(t('rest_reserva_incompativel'))
+    antes, depois = regioes(destino, raiz), regioes(origem, raiz)
+    if antes != depois:
+        raise ErroSave(t('rest_reserva_incompativel'))
+
+    blocos = sorted((pos, pos + tamanho) for pos, (_, tamanho) in antes.items())
+    if any(fim > seguinte for (_, fim), (seguinte, _) in zip(blocos, blocos[1:])):
+        raise ErroSave(t('rest_reserva_incompativel'))
+    protegidas = [(0, INST + 40), (tabela.idx_off, tabela.idx_off + 2 * tabela.length)]
+    for slot in range(tabela.pool):
+        pos = tabela.valor(slot)
+        protegidas.append((pos - 8, pos if slot == indice else pos + NODE))
+    for outra, slot in atuais.items():
+        if outra != chave:
+            protegidas.extend((pos, pos + tamanho)
+                              for pos, (_, tamanho) in regioes(destino, tabela.valor(slot)).items())
+    protegidas.sort()
+    pos_protegida = 0
+    for inicio, fim in blocos:
+        if destino[inicio:fim] == origem[inicio:fim]:
+            continue
+        while pos_protegida < len(protegidas) and protegidas[pos_protegida][1] <= inicio:
+            pos_protegida += 1
+        if pos_protegida < len(protegidas) and protegidas[pos_protegida][0] < fim:
+            raise ErroSave(t('rest_reserva_incompativel'))
+
+    raw = bytearray(destino)
+    for pos, (tipo, tamanho) in antes.items():
+        a, b = destino[pos:pos + tamanho], origem[pos:pos + tamanho]
+        # IDs, memória e ponteiros dos nós precisam continuar no mesmo lugar.
+        if tipo == 0 and (a[:4], a[10:34], a[36:38], a[42:]) != (b[:4], b[10:34], b[36:38], b[42:]):
+            raise ErroSave(t('rest_reserva_incompativel'))
+        raw[pos:pos + tamanho] = b
+    if chave not in atuais:
+        Tabela(raw).reativar(chave, indice)
+    conteudo = montar_arquivo(original.cabecalho, raw)
+    novo = Save(conteudo)
+    if novo.chaves != sorted(set(atuais) | {chave}) or novo.raw != raw:
+        raise ErroSave(t('erro_conferencia', codigo='R3'))
+    return conteudo
+
+
+@registro.medir('restaurar uma reserva')
+def restaurar_reserva(save, backup, raiz, chave):
+    if jogo_aberto():
+        raise ErroSave(t('erro_jogo_aberto'))
+    atual = Save.abrir(save.arquivo)
+    conteudo = montar_restauracao_reserva(atual, Save.abrir(backup.arquivo), chave)
+    anterior = fazer_backup(save, raiz, 'restauracao', chaves=(chave,), origem=backup.quando,
+                            manter=(backup.pasta,))
+    if jogo_aberto():
+        raise ErroSave(t('erro_jogo_aberto'))
+    if Save.abrir(save.arquivo).dados != atual.dados:
+        raise ErroSave(t('rest_reserva_alterada'))
+    gravar_missoes(save, conteudo, Save, raiz, anterior, 'restaurar_reserva', original=atual)
+    registrar_historico(save, raiz, 'restaurar_reserva', chaves=(chave,), origem=backup.quando)
+    return anterior
+
+
+@registro.medir('restaurar todas as reservas')
 def restaurar_backup(save, backup, raiz_backups):
     """Devolve o arquivo do backup. Antes, guarda o arquivo atual num backup novo."""
     if jogo_aberto():
@@ -1440,7 +2357,9 @@ def restaurar_backup(save, backup, raiz_backups):
         if c != conteudo:
             raise ErroSave(t('erro_conferencia', codigo='R1'))
         Save(c)
-    _gravar_com_seguranca(save.arquivo, conteudo, conferir)
+    if novo_backup is None:
+        raise ErroSave(t('erro_backup_save_invalido'))
+    gravar_missoes(save, conteudo, conferir, raiz_backups, novo_backup, 'restaurar_missoes')
     registrar_historico(save, raiz_backups, 'restaurar_missoes', origem=backup.quando)
     return novo_backup
 
