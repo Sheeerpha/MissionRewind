@@ -17,6 +17,11 @@
 
 <img src="imagens/voltar_es.png" alt="Mission Rewind retrocediendo misiones en Medved-Taiga" width="820">
 
+<a href="https://youtu.be/b17Kao366gI"><img src="https://img.shields.io/badge/▶%20Video%20tutorial-YouTube-FF0000?style=for-the-badge&logo=youtube&logoColor=white" alt="Video tutorial en YouTube"></a>
+
+**¿Prefieres ver en vez de leer?** [Mira el video tutorial en YouTube](https://youtu.be/b17Kao366gI).<br>
+<sub>El video está narrado en portugués. Para oírlo en español, abre ⚙ <b>Configuración</b> en el reproductor de YouTube → <b>Pista de audio</b> → <b>Español</b>.</sub>
+
 </div>
 
 ---
@@ -95,11 +100,12 @@ Cierra el juego, abre el programa y sigue la **barra de pasos** de arriba, de iz
 | **4. Reiniciar o retroceder** | Elige qué hacer, elige el mapa en la lista (con búsqueda y el filtro *Con progreso*), revisa y haz clic en el botón grande. |
 | **5. Juega** | Abre el juego desde la **misma plataforma de la partida** (el programa te lo recuerda: *Después, abre el juego desde STEAM*). Si la nube pregunta, elige **LOCAL**. |
 
-### Dos formas de empezar de nuevo
+### Tres formas de empezar de nuevo
 
-<div align="center"><img src="imagens/modos_es.png" alt="Tutorial: Reiniciar todo o Retroceder misiones de la historia" width="820"></div>
+<div align="center"><img src="imagens/modos_es.png" alt="Tutorial: Reiniciar todo, Retroceder misiones de la historia o Reiniciar secundarias" width="820"></div>
 
 - 🔄 **Reiniciar todo**: pone a cero **todas** las misiones del mapa (historia y secundarias), como un personaje nuevo. Puedes marcar varios mapas a la vez, y la franja de arriba muestra el escudo de cada uno.
+- ↻ **Reiniciar secundarias**: pone a cero solo las misiones **secundarias** de los mapas marcados. La historia se queda donde está, y las secundarias que ya desbloqueó vuelven a aparecer. Con **Elegir cuáles** puedes marcar solo algunas, por nombre; las que dependen de ellas vuelven también. Los mapas sin secundarias se omiten, con un aviso.
 - ⏪ **Retroceder misiones de la historia**: el panel muestra *Estás en: **nombre de la misión***. En la **línea de tiempo** (clic, arrastrar, − / +, flechas del teclado o rueda del ratón) eliges cuántas misiones retroceder, y muestra el **nombre de la misión en la que vas a recomenzar** y la lista de lo que vuelve.
   - **0 = recomienza solo la misión actual** desde su inicio: ideal para una misión atascada o con errores.
   - Las secundarias **ligadas** a esas misiones también retroceden (sus nombres se muestran antes); las demás no cambian.
@@ -135,7 +141,7 @@ Abajo en la ventana está el cuadro **¿Necesitas deshacer?**, siempre disponibl
 - Barra de pasos arriba, lista de mapas con búsqueda y filtro, panel del mapa con foto y escudo, una línea de tiempo para retroceder misiones.
 - Confirmación clara antes de cada cambio y pantalla de **¡Listo!** con lo que hacer después.
 - **Tutorial guiado** que ilumina cada parte de la propia ventana, más *¿Cuál elegir?* y *Cómo deshacer*.
-- Los mapas que todavía van a llegar aparecen en la lista como **Próximamente** (por ejemplo, Goodnight Ranch).
+- Los mapas que todavía van a llegar aparecen en la lista como **Próximamente** cuando se anuncie uno. Goodnight Ranch, que llegó el 08/12/2026, ya funciona con los tres modos.
 - Guía con dibujos si el *Acceso controlado a carpetas* de Windows Defender bloquea el programa.
 - Abre una sola ventana, aunque hagas clic otra vez en el acceso directo, y recuerda dónde dejaste la ventana.
 

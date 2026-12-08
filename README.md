@@ -17,6 +17,10 @@
 
 <img src="imagens/voltar_pt.png" alt="Janela do Mission Rewind voltando missões em Medved-Taiga" width="820">
 
+<a href="https://youtu.be/b17Kao366gI"><img src="https://img.shields.io/badge/▶%20Vídeo%20tutorial-YouTube-FF0000?style=for-the-badge&logo=youtube&logoColor=white" alt="Vídeo tutorial no YouTube"></a>
+
+**Prefere ver em vez de ler?** [Assista ao vídeo tutorial no YouTube](https://youtu.be/b17Kao366gI).
+
 </div>
 
 ---
@@ -95,11 +99,12 @@ Feche o jogo, abra o programa e siga a **faixa de passos** do topo, da esquerda 
 | **4. Resetar ou voltar** | Escolha o que fazer, escolha o mapa na lista (com busca e filtro *Com progresso*), confira e clique no botão grande. |
 | **5. Jogue** | Abra o jogo pela **mesma plataforma do save** (o programa lembra: *Depois, abra o jogo pela STEAM*). Se a nuvem perguntar, escolha **LOCAL**. |
 
-### Dois jeitos de recomeçar
+### Três jeitos de recomeçar
 
-<div align="center"><img src="imagens/modos_pt.png" alt="Tutorial: Resetar tudo ou Voltar missões da história" width="820"></div>
+<div align="center"><img src="imagens/modos_pt.png" alt="Tutorial: Resetar tudo, Voltar missões da história ou Resetar secundárias" width="820"></div>
 
 - 🔄 **Resetar tudo**: zera **todas** as missões do mapa (história e secundárias), como num personagem novo. Dá para marcar vários mapas de uma vez, e a faixa de cima mostra o brasão de cada um.
+- ↻ **Resetar secundárias**: zera só as missões **secundárias** dos mapas marcados. A história fica onde está, e as secundárias que ela já liberou aparecem de novo para fazer. Em **Escolher quais** dá para marcar só algumas, pelo nome; as que dependem delas voltam junto. Mapas sem secundárias são ignorados, com um aviso.
 - ⏪ **Voltar missões da história**: o painel mostra *Você está em: **nome da missão***. Na **linha do tempo** (clique, arraste, − / +, setas do teclado ou rodinha do mouse) você escolhe quantas missões voltar, e ele mostra o **nome da missão em que você vai recomeçar** e a lista do que volta.
   - **0 = recomeça só a missão atual**, do começo: ideal para uma missão travada ou bugada.
   - Secundárias **ligadas** a essas missões voltam junto (os nomes aparecem antes); as outras não mudam.
@@ -135,7 +140,7 @@ Embaixo da janela fica o quadro **Precisa desfazer?**, sempre liberado:
 - Faixa de passos no topo, lista de mapas com busca e filtro, painel do mapa com foto e brasão, linha do tempo para voltar missões.
 - Confirmação clara antes de cada mudança e tela de **Pronto!** com o que fazer depois.
 - **Tutorial guiado** que acende cada parte da própria janela, mais *Qual escolher?* e *Como desfazer*.
-- Mapas que ainda vão chegar aparecem na lista como **Em breve** (por exemplo, o Goodnight Ranch).
+- Mapas que ainda vão chegar aparecem na lista como **Em breve** quando um for anunciado. O Goodnight Ranch, que chegou em 08/12/2026, já funciona com os três modos.
 - Guia com desenhos se o *Acesso controlado a pastas* do Windows Defender bloquear o programa.
 - Abre uma janela só, mesmo clicando de novo no atalho, e lembra onde você deixou a janela.
 

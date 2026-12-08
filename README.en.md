@@ -17,6 +17,11 @@
 
 <img src="imagens/voltar_en.png" alt="Mission Rewind rewinding story missions on Medved-Taiga" width="820">
 
+<a href="https://youtu.be/b17Kao366gI"><img src="https://img.shields.io/badge/▶%20Video%20tutorial-YouTube-FF0000?style=for-the-badge&logo=youtube&logoColor=white" alt="Video tutorial on YouTube"></a>
+
+**Rather watch than read?** [Watch the video tutorial on YouTube](https://youtu.be/b17Kao366gI).<br>
+<sub>The video is narrated in Portuguese. To hear it in English, open ⚙ <b>Settings</b> in the YouTube player → <b>Audio track</b> → <b>English</b>.</sub>
+
 </div>
 
 ---
@@ -95,11 +100,12 @@ Close the game, open the program and follow the **steps bar** at the top, from l
 | **4. Reset or go back** | Choose what to do, pick the map in the list (with search and a *With progress* filter), check and click the big button. |
 | **5. Play** | Open the game through the **same platform as the save** (the program reminds you: *Then open the game through STEAM*). If the cloud asks, choose **LOCAL**. |
 
-### Two ways to start over
+### Three ways to start over
 
-<div align="center"><img src="imagens/modos_en.png" alt="Tutorial: Reset everything or Rewind story missions" width="820"></div>
+<div align="center"><img src="imagens/modos_en.png" alt="Tutorial: Reset everything, Rewind story missions or Reset side missions" width="820"></div>
 
 - 🔄 **Reset everything**: clears **all** missions of the map (story and side), like a new character. You can tick several maps at once, and the top banner shows each one's badge.
+- ↻ **Reset side missions**: clears only the **side** missions of the ticked maps. The story stays where it is, and side missions it already unlocked show up again to be done. With **Choose which** you can tick only some, by name; the ones that depend on them come back too. Maps with no side missions are skipped, with a warning.
 - ⏪ **Rewind story missions**: the panel shows *You are on: **mission name***. On the **timeline** (click, drag, − / +, arrow keys or mouse wheel) you choose how many missions to go back, and it shows the **name of the mission you will restart at** and the list of what goes back.
   - **0 = restart only the current mission** from its beginning: perfect for a stuck or bugged mission.
   - Side missions **linked** to those missions go back too (their names are shown first); other side missions do not change.
@@ -135,7 +141,7 @@ At the bottom of the window there is the **Need to undo?** box, always available
 - Steps bar at the top, map list with search and filter, map panel with photo and badge, a timeline to go back missions.
 - A clear confirmation before every change and a **Done!** screen with what to do next.
 - **Guided tutorial** that lights up each part of the window itself, plus *Which one?* and *How to undo*.
-- Maps that are still on their way show up in the list as **Coming soon** (for example, Goodnight Ranch).
+- Maps that are still on their way show up in the list as **Coming soon** when one is announced. Goodnight Ranch, which arrived on 12/08/2026, already works with all three modes.
 - An illustrated guide if Windows Defender's *Controlled folder access* blocks the program.
 - Opens a single window, even if you click the shortcut again, and remembers where you left the window.
 

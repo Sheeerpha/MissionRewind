@@ -7,6 +7,10 @@
   a pasta do usuário vira %USERPROFILE%, o nome de usuário e o nome do PC somem e o
   número da conta Steam aparece só pelo final (7656…4881).
 - O log nunca derruba o programa: se não der para gravar, ele simplesmente desliga.
+- (1.1.1) Cada abertura termina com "=== FECHADO: <motivo> ===". A abertura seguinte confere:
+  sem essa linha, o programa não terminou direito (crash, travou, Gerenciador de Tarefas, PC
+  desligou) e isso é anotado nos dois logs. Um vigia anota TRAVAMENTO (com o ponto do código)
+  quando a janela fica 5 s sem responder. "Enviar sugestão" manda os últimos 5 logs (ultimos()).
 """
 
 from idiomas import t
@@ -89,12 +93,14 @@ def _logs_existentes(base):
 
 def iniciar(versao, base=None):
     """Começa o log desta abertura do programa (e apaga os mais antigos)."""
-    global _arquivo, PASTA
+    global _arquivo, PASTA, _fechado, _aberto_em, _motivo
     if base:
         PASTA = base
+    _fechado, _motivo, _aberto_em = False, None, time.monotonic()
     try:
         os.makedirs(PASTA, exist_ok=True)
         existentes = _logs_existentes(PASTA)
+        _conferir_anterior(existentes)   # a abertura anterior terminou direito?
         while len(existentes) >= MAXIMO:            # deixa espaço para o novo
             try:
                 os.remove(existentes.pop(0))
@@ -112,6 +118,8 @@ def iniciar(versao, base=None):
             f.write(f'Aberto em: {agora:%Y-%m-%d %H:%M:%S}\n')
             f.write(f'Windows: {platform.platform()}\n')
             f.write(f'Python: {sys.version.split()[0]}  |  .exe: {getattr(sys, "frozen", False)}\n')
+            if _resumo_anterior:
+                f.write(mascarar(_resumo_anterior) + '\n')
             f.write('-' * 70 + '\n')
     except OSError:
         _arquivo = None
@@ -170,3 +178,261 @@ def conteudo_atual(limite=20000):
         return texto if len(texto) <= limite else '…\n' + texto[-limite:]
     except OSError:
         return ''
+
+
+# ---------------------------------------------------------------- 1.1.1: diário mais completo
+# Cada abertura termina com uma linha "=== FECHADO ...". Se a abertura seguinte não acha essa
+# linha no log anterior, o programa não terminou direito (fechado à força pelo Gerenciador de
+# Tarefas, travou, crash, PC desligou). Um vigia separado anota quando a janela para de responder.
+
+FIM = '=== FECHADO'
+SEM_FIM = '=== NÃO FECHOU NORMALMENTE'
+TRAVOU = 'TRAVAMENTO'
+LIMITE_TRAVA = 5          # segundos sem responder para contar como travamento
+AINDA_TRAVADO = 30        # depois disso, anota de novo (e de novo a cada 30 s)
+VIVO_A_CADA = 600         # uma linha "ainda aberto" a cada 10 min (mostra até quando o programa viveu)
+
+_motivo = None
+_aberto_em = None
+_fechado = False
+_ultima_batida = None
+_falhas = None            # arquivo aberto para o faulthandler (crash do próprio Python)
+_resumo_anterior = ''
+
+
+def motivo_fechar(texto):
+    """Diz por que o programa vai fechar (anotado no fim do log)."""
+    global _motivo
+    _motivo = texto
+
+
+def memoria_mb():
+    """Memória usada pelo programa, em MB (0 se não der para saber)."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class Contadores(ctypes.Structure):
+            _fields_ = [('cb', wintypes.DWORD), ('PageFaultCount', wintypes.DWORD),
+                        ('PeakWorkingSetSize', ctypes.c_size_t), ('WorkingSetSize', ctypes.c_size_t),
+                        ('QuotaPeakPagedPoolUsage', ctypes.c_size_t), ('QuotaPagedPoolUsage', ctypes.c_size_t),
+                        ('QuotaPeakNonPagedPoolUsage', ctypes.c_size_t), ('QuotaNonPagedPoolUsage', ctypes.c_size_t),
+                        ('PagefileUsage', ctypes.c_size_t), ('PeakPagefileUsage', ctypes.c_size_t)]
+        c = Contadores()
+        c.cb = ctypes.sizeof(c)
+        k32 = ctypes.windll.kernel32
+        k32.GetCurrentProcess.restype = wintypes.HANDLE
+        if k32.K32GetProcessMemoryInfo(wintypes.HANDLE(k32.GetCurrentProcess()), ctypes.byref(c), c.cb):
+            return round(c.WorkingSetSize / 1048576)
+    except Exception:
+        pass
+    return 0
+
+
+def _duracao(segundos):
+    segundos = int(segundos)
+    h, resto = divmod(segundos, 3600)
+    m, s = divmod(resto, 60)
+    return f'{h} h {m:02d} min' if h else (f'{m} min {s:02d} s' if m else f'{s} s')
+
+
+def analisar(texto):
+    """Como uma abertura terminou, pelo texto do log: (situação, explicação).
+    situação: 'normal', 'crash', 'travado', 'interrompido' ou 'sem_registro'."""
+    if FIM in texto:
+        return 'normal', texto[texto.rfind(FIM):].splitlines()[0]
+    linhas = [l for l in texto.splitlines() if l.strip()]
+    ultima = linhas[-1][:120] if linhas else ''
+    if 'Fatal Python error' in texto or 'Windows fatal exception' in texto:
+        return 'crash', f'o programa quebrou (crash). Última linha: {ultima}'
+    trava = texto.rfind(TRAVOU)
+    if trava >= 0 and texto.rfind('Voltou a responder') < trava:
+        return 'travado', ('a janela estava TRAVADA (sem responder) quando o programa acabou: '
+                           f'provavelmente foi fechado à força. Última linha: {ultima}')
+    if not linhas:
+        return 'sem_registro', 'log vazio'
+    return 'interrompido', ('o programa acabou sem fechar a janela (Gerenciador de Tarefas, '
+                            f'PC desligado/reiniciado ou sem energia). Último registro: {ultima}')
+
+
+def _conferir_anterior(existentes):
+    """Olha o log da abertura anterior; se ela não terminou direito, anota nos dois logs."""
+    global _resumo_anterior
+    _resumo_anterior = ''
+    if not existentes:
+        return
+    anterior = existentes[-1]
+    try:
+        with open(anterior, encoding='utf-8', errors='replace') as f:
+            texto = f.read()
+    except OSError:
+        return
+    if SEM_FIM in texto:           # já foi conferido antes
+        return
+    situacao, explicacao = analisar(texto)
+    nome = os.path.basename(anterior)
+    if situacao == 'normal':
+        _resumo_anterior = f'Abertura anterior ({nome}): fechou normalmente.'
+        return
+    _resumo_anterior = f'ATENÇÃO: a abertura anterior ({nome}) NÃO fechou normalmente: {explicacao}'
+    try:
+        with open(anterior, 'a', encoding='utf-8') as f:
+            f.write(f'{SEM_FIM} (visto ao abrir de novo em {datetime.datetime.now():%Y-%m-%d %H:%M:%S}): '
+                    f'{mascarar(explicacao)} ===\n')
+    except OSError:
+        pass
+
+
+def resumo_anterior():
+    return _resumo_anterior
+
+
+def ligar_vigias():
+    """Anota no log crashes do Python, erros sem tratamento (também em threads)."""
+    global _falhas
+    if not _arquivo:
+        return
+    try:
+        import faulthandler
+        _falhas = open(_arquivo, 'a', encoding='utf-8')
+        faulthandler.enable(file=_falhas, all_threads=True)
+    except Exception:
+        _falhas = None
+    antigo = sys.excepthook
+
+    def sem_tratamento(tipo, erro, tb):
+        log_erro('Erro sem tratamento', erro)
+        try:
+            antigo(tipo, erro, tb)
+        except Exception:
+            pass
+    sys.excepthook = sem_tratamento
+    try:
+        import threading
+
+        def em_thread(args):
+            log_erro(f'Erro sem tratamento na tarefa {getattr(args.thread, "name", "?")}', args.exc_value)
+        threading.excepthook = em_thread
+    except Exception:
+        pass
+    import atexit
+    atexit.register(lambda: fechar(_motivo or 'o programa terminou sem fechar a janela'))
+
+
+def vigiar_travamentos(janela):
+    """Batida a cada segundo no laço da janela + vigia numa thread: se a batida parar por mais de
+    LIMITE_TRAVA s, anota TRAVAMENTO com o ponto do código onde a janela está parada."""
+    global _ultima_batida, _aberto_em
+    import threading
+    if _aberto_em is None:
+        _aberto_em = time.monotonic()
+    principal = threading.main_thread().ident
+    _ultima_batida = time.monotonic()
+
+    def bater():
+        global _ultima_batida
+        _ultima_batida = time.monotonic()
+        try:
+            janela.after(1000, bater)
+        except Exception:
+            pass
+    bater()
+
+    def vigia():
+        travado_desde = None
+        avisado = 0
+        anterior = time.monotonic()
+        ultimo_vivo = anterior
+        while not _fechado:
+            time.sleep(1)
+            agora = time.monotonic()
+            if agora - anterior > 3:            # o próprio vigia atrasou: o PC dormiu ou hibernou
+                anterior = agora
+                _bater_agora()
+                continue
+            anterior = agora
+            parado = agora - _ultima_batida
+            if parado >= LIMITE_TRAVA:
+                if travado_desde is None:
+                    travado_desde = _ultima_batida
+                    avisado = LIMITE_TRAVA
+                    pilha = ''
+                    quadro = sys._current_frames().get(principal)
+                    if quadro is not None:
+                        pilha = ''.join(traceback.format_stack(quadro)[-8:]).rstrip()
+                    log(f'{TRAVOU}: a janela não responde há {int(parado)} s. Parada em:\n{pilha}', 'ERRO')
+                elif parado >= avisado + AINDA_TRAVADO:
+                    avisado += AINDA_TRAVADO
+                    log(f'{TRAVOU}: continua sem responder ({int(parado)} s)', 'ERRO')
+            elif travado_desde is not None:
+                log(f'Voltou a responder depois de {agora - travado_desde:.1f} s travada', 'AVISO')
+                travado_desde = None
+            if agora - ultimo_vivo >= VIVO_A_CADA:
+                ultimo_vivo = agora
+                log(f'Ainda aberto ({_duracao(agora - _aberto_em)}, memória {memoria_mb()} MB)')
+    threading.Thread(target=vigia, name='vigia de travamentos', daemon=True).start()
+
+
+def _bater_agora():
+    global _ultima_batida
+    _ultima_batida = time.monotonic()
+
+
+def fechar(motivo=None):
+    """Última linha do log: como e por que o programa fechou (só a primeira chamada vale)."""
+    global _fechado, _falhas
+    if _fechado or not _arquivo:
+        return
+    _fechado = True
+    tempo = _duracao(time.monotonic() - _aberto_em) if _aberto_em is not None else '?'
+    try:
+        with open(_arquivo, 'a', encoding='utf-8') as f:
+            f.write(f'{datetime.datetime.now():%H:%M:%S} {FIM}: {mascarar(motivo or _motivo or "janela fechada")} '
+                    f'(aberto por {tempo}, memória {memoria_mb()} MB) ===\n')
+    except OSError:
+        pass
+    if _falhas is not None:
+        try:
+            import faulthandler
+            faulthandler.disable()
+            _falhas.close()
+        except Exception:
+            pass
+        _falhas = None
+
+
+def _cortar(texto, limite):
+    """Mantém o começo (versão, Windows) e o fim (o que aconteceu por último)."""
+    if len(texto) <= limite:
+        return texto
+    cabeca = min(800, limite // 4)
+    return texto[:cabeca] + '\n… (parte do meio cortada) …\n' + texto[-(limite - cabeca - 40):]
+
+
+def ultimos(n=MAXIMO, limite=45000):
+    """Os n logs mais recentes num texto só (do mais novo para o mais antigo), mascarados.
+    O espaço que um log pequeno não usa passa para os seguintes."""
+    arquivos = list(reversed(_logs_existentes(PASTA)))[:n]
+    if not arquivos:
+        return ''
+    partes = []
+    sobra = limite
+    for i, caminho in enumerate(arquivos):
+        try:
+            with open(caminho, encoding='utf-8', errors='replace') as f:
+                texto = mascarar(f.read())
+        except OSError:
+            continue
+        nome = os.path.basename(caminho)
+        if caminho == _arquivo:
+            nome += ' (esta abertura)'
+        else:
+            situacao, _ = analisar(texto)
+            nome += {'normal': ' (fechou normalmente)', 'crash': ' (CRASH)', 'travado': ' (TRAVOU)',
+                     'interrompido': ' (NÃO fechou normalmente)'}.get(situacao, '')
+        cabecalho = f'===== {i + 1}/{len(arquivos)}: {nome} =====\n'
+        cota = max(1500, sobra // (len(arquivos) - i)) - len(cabecalho)
+        trecho = _cortar(texto, cota)
+        partes.append(cabecalho + trecho.rstrip() + '\n')
+        sobra -= len(partes[-1])
+    return '\n'.join(partes)[:limite]

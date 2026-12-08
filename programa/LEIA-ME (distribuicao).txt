@@ -7,14 +7,19 @@
 
   English: README_FIRST.txt   |   Español: LEEME_PRIMERO.txt
 
+  Prefere ver em vídeo? Tutorial completo no YouTube:
+  https://youtu.be/b17Kao366gI
+
 
 RESUMO EM 30 SEGUNDOS
 ---------------------
   No jogo, resetar as missões apaga as de TODOS os mapas de uma vez.
   Delicado, né? Eu, o Mission Rewind, mexo só no mapa que VOCÊ escolher,
-  de dois jeitos:
+  de três jeitos:
 
     * RESETAR TUDO: zera todas as missões do mapa (como personagem novo).
+    * RESETAR SECUNDÁRIAS: zera só as missões secundárias do mapa; a
+      história fica onde está.
     * VOLTAR MISSÕES DA HISTÓRIA: volta só algumas missões da história
       e você refaz a partir dali (ótimo para aquela missão que travou,
       bugou ou fez birra).
@@ -172,8 +177,9 @@ PASSO 3 - BACKUP COMPLETO (obrigatório)
     fazer um novo. Dá para seguir com o antigo em "Continuar com o de X
     dias".
 
-ESCOLHA O QUE FAZER: "RESETAR TUDO" OU "VOLTAR MISSÕES DA HISTÓRIA"
-    No painel da direita há dois botões lado a lado. Na dúvida, clique em
+ESCOLHA O QUE FAZER: "RESETAR TUDO", "RESETAR SECUNDÁRIAS" OU
+"VOLTAR MISSÕES DA HISTÓRIA"
+    No painel da direita há três botões lado a lado. Na dúvida, clique em
     "Qual escolher? Eu explico" (tutorial com desenhos).
 
 ESCOLHA O MAPA (quadro MAPAS, à esquerda)
@@ -184,15 +190,27 @@ ESCOLHA O MAPA (quadro MAPAS, à esquerda)
     * ⚠ = uma atualização do jogo mudou missões desse mapa depois que você
       as jogou (veja a PARTE 4).
     * "EM BREVE" (no fim da lista) = mapa novo que ainda vai chegar ao jogo,
-      como o Goodnight Ranch. Dá para ver a foto e o brasão. Quando ele
+      quando um for anunciado. Dá para ver a foto e o brasão. Quando ele
       sair, dá para resetar e restaurar as missões dele; "Voltar missões
-      da história" vem numa atualização logo depois.
+      da história" vem numa atualização logo depois. O Goodnight Ranch,
+      que chegou em 08/12/2026, já funciona com os três modos.
 
     RESETAR TUDO
       Zera TODAS as missões do mapa (história e secundárias), como num
       personagem novo. Dá para marcar vários mapas (ou "Marcar todos"): a
       faixa de cima mostra os brasões de todos os marcados.
       Clique no botão verde "Resetar N mapas" e confirme.
+
+    RESETAR SECUNDÁRIAS
+      Zera só as missões SECUNDÁRIAS dos mapas marcados (todas as
+      secundárias do mapa, ou só as que você escolher). A história continua exatamente onde está, e as
+      secundárias que ela já liberou aparecem de novo para você fazer.
+      * "Escolher quais" (ao lado de cada mapa): marque só as secundárias
+        que quer refazer, pelo nome. As que dependem delas voltam junto
+        (marcadas sozinhas), para a corrente não ficar pela metade.
+      * Mapas sem secundárias (ex.: Silver Ridge Peaks, Te Awaroa) ou sem
+        nenhuma secundária começada são ignorados, com um aviso.
+      Clique no botão verde "Resetar secundárias de N mapas" e confirme.
 
     VOLTAR MISSÕES DA HISTÓRIA
       Clique num mapa. No topo aparece "Você está em:" com o NOME da missão

@@ -137,7 +137,7 @@ def teste(f):
     so = os.environ.get('COTW_TESTES_SO')        # rodar só alguns: COTW_TESTES_SO=nome1,nome2
     if so and f.__name__ not in so.split(','):
         return f
-    idiomas.salvar_config(locais_saves=[])   # cada teste começa sem pastas de save lembradas
+    idiomas.salvar_config(locais_saves=[], pastas_esquecidas=[])   # cada teste começa sem pastas de save lembradas
     try:
         f()
         print('OK   ', f.__name__)
@@ -1615,9 +1615,11 @@ def _tamanho_da_fonte(widget):
 def mapa_em_breve_aparece_na_lista_sem_entrar_em_nada():
     import cotw_app, datetime
     from unittest import mock
-    gn = core.EM_BREVE[0]
-    assert core.mapas_em_breve(gn.chega - datetime.timedelta(days=1)) == [gn]
-    assert core.mapas_em_breve(gn.chega) == []                 # no dia em que sai, a tarja some
+    # mapa anunciado de mentira (o Goodnight Ranch já chegou: virou a chave 22)
+    gn = core.MapaEmBreve('novo', 'Mapa Novo', datetime.date(2026, 12, 8))
+    with mock.patch.object(core, 'EM_BREVE', (gn,)):
+        assert core.mapas_em_breve(gn.chega - datetime.timedelta(days=1)) == [gn]
+        assert core.mapas_em_breve(gn.chega) == []             # no dia em que sai, a tarja some
     with tempfile.TemporaryDirectory() as tmp:
         save = core.descrever_pasta(save_falso(tmp))
         app, pilha = _app_de_teste(tmp, save, [mock.patch.object(core, 'mapas_em_breve', lambda hoje=None: [gn])])
@@ -1626,16 +1628,16 @@ def mapa_em_breve_aparece_na_lista_sem_entrar_em_nada():
             app.atualizar_passos()
             (linha,) = app.lista.breves
             assert linha.mapa is gn and linha.tarja.cget('text') == idiomas.t('em_breve_tarja').upper()
-            assert 'goodnight' not in app.lista.get_children()
+            assert 'novo' not in app.lista.get_children()
             app.marcar_todos()
             assert all(core.nome_do_mapa(int(i)) != gn.nome for i in app.lista.selection())
             app.desmarcar_todos()
             linha.ao_clicar(gn)
             app.update()
-            assert app.em_breve is gn and app._banner_info[0] == 'goodnight' and app._banner_info[2] == gn.nome
+            assert app.em_breve is gn and app._banner_info[0] == 'novo' and app._banner_info[2] == gn.nome
             assert app.bt_reset.instate(['disabled'])
             # buscar pelo nome: o mapa continua à vista, sem o aviso de "nada encontrado"
-            app.lista.filtrar('goodnight', False)
+            app.lista.filtrar('mapa novo', False)
             assert linha.winfo_manager() and app.lista.vazio is None
             app.lista.filtrar('', True)                    # "Com progresso": some
             assert not linha.winfo_manager()
@@ -1645,7 +1647,8 @@ def mapa_em_breve_aparece_na_lista_sem_entrar_em_nada():
             assert app.em_breve is None
             app.destroy()
     import faixa_mapa
-    assert faixa_mapa._brasao('goodnight') is not None and faixa_mapa._original('goodnight') is not None
+    assert faixa_mapa._brasao(22) is not None and faixa_mapa._original(22) is not None
+    assert core.nome_do_mapa(22) == 'Goodnight Ranch' and 22 in faixa_mapa.CORES and core.mapas_em_breve() == []
 
 
 @teste
@@ -3716,6 +3719,56 @@ def sugestao_e_erro_vao_pelo_formulario_e_log_so_com_a_caixinha():
     idiomas.apagar_config('sugestao_rascunho')
 
 
+
+@teste
+def log_mostra_como_fechou_travamento_e_envia_os_ultimos_5():
+    import registro
+    from unittest import mock
+    with tempfile.TemporaryDirectory() as tmp:
+        antes = registro._arquivo, registro.PASTA
+        try:
+            # 1ª abertura: fecha normalmente
+            registro.iniciar('1.1-teste', base=tmp)
+            registro.log('abriu')
+            registro.fechar('pelo X da janela')
+            # 2ª abertura: trava e some sem fechar (como o Gerenciador de Tarefas)
+            time.sleep(1.1)
+            registro.iniciar('1.1-teste', base=tmp)
+            assert 'fechou normalmente' in registro.resumo_anterior(), registro.resumo_anterior()
+
+            class Parada:                     # janela que não volta a bater (travada)
+                def after(self, *a):
+                    pass
+            with mock.patch.object(registro, 'LIMITE_TRAVA', 1):
+                registro.vigiar_travamentos(Parada())
+                for _ in range(40):
+                    time.sleep(0.1)
+                    if registro.TRAVOU in registro.conteudo_atual():
+                        break
+                texto = registro.conteudo_atual()
+                assert registro.TRAVOU in texto, texto
+                assert 'Parada em' in texto and 'log_mostra_como_fechou' in texto, texto   # mostra onde parou
+                registro._fechado = True          # para o vigia sem escrever o fim (o processo "morreu")
+                time.sleep(1.2)
+            segunda = registro.arquivo_atual()
+            assert registro.analisar(open(segunda, encoding='utf-8').read())[0] == 'travado'
+            # 3ª abertura: percebe que a anterior não fechou e anota nos dois logs
+            time.sleep(1.1)
+            registro.iniciar('1.1-teste', base=tmp)
+            assert 'NÃO fechou normalmente' in registro.resumo_anterior() and 'TRAVADA' in registro.resumo_anterior()
+            assert registro.SEM_FIM in open(segunda, encoding='utf-8').read()
+            registro.log(f'Save em {os.environ["USERPROFILE"]}\\x 76561198000004881')
+            # os últimos 5: do mais novo para o mais antigo, mascarados e dentro do limite
+            junto = registro.ultimos()
+            assert junto.index('(esta abertura)') < junto.index('(TRAVOU)') < junto.index('(fechou normalmente)'), junto
+            assert '7656…4881' in junto and os.environ['USERPROFILE'].lower() not in junto.lower()
+            registro.log('x' * 100000)
+            junto = registro.ultimos(limite=20000)
+            assert len(junto) <= 20000 and 'Mission Rewind 1.1-teste' in junto and '(TRAVOU)' in junto
+        finally:
+            registro._arquivo, registro.PASTA = antes
+            registro._fechado = False
+
 # ---------------------------------------------------------------------------
 # 1.0: nome Mission Rewind e modo dev (avançar missões)
 # ---------------------------------------------------------------------------
@@ -3723,7 +3776,7 @@ def sugestao_e_erro_vao_pelo_formulario_e_log_so_com_a_caixinha():
 @teste
 def versao_1_0_e_nome_antigo_do_repositorio():
     import atualizacao, cotw_app
-    assert cotw_app.VERSAO == '1.1.0' and cotw_app.TITULO == 'Mission Rewind'
+    assert cotw_app.VERSAO == '1.2.0' and cotw_app.TITULO == 'Mission Rewind'
     assert not atualizacao.mais_nova('v1.0.0', '1.0') and atualizacao.mais_nova('v1.0.1', '1.0')
     assert atualizacao.mais_nova('v1.1', '1.0') and not atualizacao.mais_nova('v0.9.9-beta', '1.0')
     assert atualizacao.link_seguro('https://github.com/Sheeerpha/ResetMissionsCOTW/releases') != atualizacao.PAGINA
@@ -4410,6 +4463,303 @@ def canal_que_perde_a_vez_sai_na_proxima_abertura():
             app._anotar_abertura()
             app._anotar_abertura()
             assert len(app.segundos_das_aberturas) >= 1 and app.abriu_hoje
+
+
+
+@teste
+def video_tutorial_aparece_nas_boas_vindas():
+    import cotw_app
+    from unittest import mock
+    abertos = []
+    antes = idiomas.atual()
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            save = core.descrever_pasta(save_falso(tmp))
+            app, pilha = _app_de_teste(tmp, save, [mock.patch('webbrowser.open', lambda url, *a, **k: abertos.append(url))])
+            with pilha:
+                for idioma in ('pt', 'en'):
+                    idiomas.definir(idioma)
+                    j = cotw_app.JanelaIntro(app)
+                    app.update()
+                    assert j.video.winfo_manager(), idioma                 # boas-vindas: link do vídeo
+                    j.link_video.invoke()
+                    assert abertos[-1] == cotw_app.LINK_VIDEO
+                    avisos = [w for w in j.video.winfo_children() if w is not j.link_video]
+                    assert bool(avisos) == (idioma != 'pt'), avisos           # faixa de áudio só fora do pt
+                    j.proximo()
+                    assert not j.video.winfo_manager()                       # só na 1ª página
+                    j.destroy()
+                app.destroy()
+    finally:
+        idiomas.definir(antes)
+
+
+@teste
+@so_com_amostras
+def resetar_secundarias_volta_so_as_secundarias():
+    import struct
+    import voltar
+    with tempfile.TemporaryDirectory() as tmp:
+        save = core.descrever_pasta(save_falso(tmp))
+        raiz = os.path.join(tmp, 'b')
+        antes = core.Save.abrir(save.arquivo)
+        assert voltar.situacao_secundarias(antes, 9)[0] == 'sem'          # Silver Ridge: sem secundárias
+        com = [k for k in antes.chaves if voltar.situacao_secundarias(antes, k)[0] == 'ok']
+        assert com, [(k, voltar.situacao_secundarias(antes, k)) for k in antes.chaves]
+        alvo = com[0]
+        ids = set(voltar.secundarias_do_mapa(antes, alvo))
+        plano = voltar.planejar(antes, alvo)
+        assert all(plano.missoes[i].tipo == 'S' or not plano.missoes[i].visivel for i in ids)
+        voltar.resetar_secundarias(save, [alvo], raiz)
+        depois = core.Save.abrir(save.arquivo)
+        assert len(depois.raw) == len(antes.raw) and depois.chaves == antes.chaves
+        mudou = set()
+        for k in antes.chaves:
+            a, d = voltar.missoes_no_save(antes, k), voltar.missoes_no_save(depois, k)
+            for mid, pos in a.items():
+                ra = [bytes(antes.raw[q:q + core.NODE]) for q, _i, _n in voltar.arvore(antes.raw, pos)]
+                rd = [bytes(depois.raw[q:q + core.NODE]) for q, _i, _n in voltar.arvore(depois.raw, d[mid])]
+                if ra != rd:
+                    mudou.add((k, mid))
+        assert mudou and all(k == alvo and mid in ids for k, mid in mudou), mudou
+        modelo = voltar.dados()[str(alvo)]['modelos']
+        for mid in ids:
+            arv = voltar.arvore(depois.raw, voltar.missoes_no_save(depois, alvo)[mid])
+            if str(mid) in modelo:
+                estados = [list(struct.unpack_from('<iBB', depois.raw, q + 4)) for q, _i, _n in arv]
+                assert estados == [modelo[str(mid)][5 * k + 1:5 * k + 4] for k in range(len(arv))], mid
+        assert voltar.situacao_secundarias(depois, alvo)[0] == 'nada'
+        (bk,) = core.listar_backups(save, raiz)
+        assert bk.tipo == 'secundarias' and core.nome_do_mapa(alvo) in bk.titulo, bk.titulo
+        assert md5(bk.arquivo) == md5(COMPLETO)
+        hist, _ = core.ler_historico(save, raiz)
+        assert hist[0]['acao'] == 'secundarias' and any(core.nome_do_mapa(alvo) in core.texto_do_historico(h) for h in hist), hist
+        try:
+            voltar.resetar_secundarias(save, [9], raiz)
+            assert False, 'deveria recusar mapa sem secundárias'
+        except core.ErroSave:
+            pass
+        core.restaurar_backup(save, bk, raiz)
+        assert md5(save.arquivo) == md5(COMPLETO)
+
+
+@teste
+@so_com_amostras
+def modo_secundarias_na_janela_mantem_os_mapas_marcados():
+    import voltar
+    with tempfile.TemporaryDirectory() as tmp:
+        save = core.descrever_pasta(save_falso(tmp))
+        core.fazer_backup_save_completo(save, os.path.join(tmp, 'b'))
+        app, pilha = _app_de_teste(tmp, save)
+        with pilha:
+            app.avisos_aceitos = app.save_confirmado = True
+            app.atualizar_passos()
+            assert app.liberado(4)
+            antes = core.Save.abrir(save.arquivo)
+            com = [k for k in antes.chaves if voltar.situacao_secundarias(antes, k)[0] == 'ok']
+            app.trocar_modo('resetar')
+            app.lista.selection_set((str(com[0]), '9'))
+            app.update()
+            app.trocar_modo('secundarias')
+            app.update()
+            assert app.com_caixinhas() and set(app.marcados()) == {com[0], 9}, app.marcados()
+            assert (9, 'sem') in app.avisos_secundarias, app.avisos_secundarias
+            assert str(app.bt_reset.cget('state')) != 'disabled'
+            app.resetar()                                       # o mapa sem secundárias é ignorado
+            app.update()
+            import voltar as _v
+            assert _v.situacao_secundarias(core.Save.abrir(save.arquivo), com[0])[0] == 'nada'
+            assert core.listar_backups(save, os.path.join(tmp, 'b'))[0].tipo == 'secundarias'
+            app.lista.selection_set((str(com[0]), '9'))
+            app.trocar_modo('resetar')
+            assert set(app.marcados()) == {com[0], 9}
+            app.trocar_modo('voltar')
+            assert not app.com_caixinhas()
+            app.destroy()
+        idiomas.salvar_config(locais_saves=[])
+
+
+@teste
+@so_com_amostras
+def escolher_secundarias_leva_junto_as_que_dependem():
+    import voltar
+    with tempfile.TemporaryDirectory() as tmp:
+        save = core.descrever_pasta(save_falso(tmp))
+        raiz = os.path.join(tmp, 'b')
+        antes = core.Save.abrir(save.arquivo)
+        # em todos os mapas: nada da lista leva junto uma missão da história
+        escolhido = None
+        for k in antes.chaves:
+            plano = voltar.planejar(antes, k)
+            for g in voltar.lista_secundarias(antes, k):
+                for item in g:
+                    assert item.missao.tipo == 'S' and item.missao.visivel
+                    if not item.pode:
+                        continue
+                    ids = voltar.secundarias_do_mapa(antes, k, [item.id])
+                    assert not any(plano.missoes[i].tipo == 'M' and plano.missoes[i].visivel for i in ids)
+                    assert set(item.junto) <= set(ids)
+                    if escolhido is None and item.junto:
+                        escolhido = (k, item)
+        assert escolhido, 'o save de exemplo deveria ter uma corrente de secundárias'
+        k, item = escolhido
+        ids = set(voltar.secundarias_do_mapa(antes, k, [item.id]))
+        voltar.resetar_secundarias(save, {k: {item.id}}, raiz)
+        depois = core.Save.abrir(save.arquivo)
+        mudou = set()
+        for kk in antes.chaves:
+            a, d = voltar.missoes_no_save(antes, kk), voltar.missoes_no_save(depois, kk)
+            for mid, pos in a.items():
+                ra = [bytes(antes.raw[q:q + core.NODE]) for q, _i, _n in voltar.arvore(antes.raw, pos)]
+                rd = [bytes(depois.raw[q:q + core.NODE]) for q, _i, _n in voltar.arvore(depois.raw, d[mid])]
+                if ra != rd:
+                    mudou.add((kk, mid))
+        assert mudou and all(kk == k and mid in ids for kk, mid in mudou), mudou
+        assert (k, item.id) in mudou
+        restantes = {i.id for g in voltar.lista_secundarias(depois, k) for i in g}
+        assert item.id not in restantes and not (set(item.junto) & restantes)
+        # outras secundárias com progresso continuam lá
+        outras = {i.id for g in voltar.lista_secundarias(antes, k) for i in g} - ids
+        assert outras <= restantes
+        itens, _ = core.ler_historico(save, raiz)
+        n = len(voltar.secundarias_com_progresso(antes, k, ids))
+        assert itens[0]['n'] == n and core.texto_do_historico(itens[0]) == idiomas.t(
+            'hist_secundarias_algumas', n=n, mapas=core.nome_do_mapa(k))
+        try:
+            voltar.resetar_secundarias(save, {k: set()}, raiz)
+            assert False, 'escolha vazia deveria ser recusada'
+        except core.ErroSave:
+            pass
+
+
+@teste
+@so_com_amostras
+def janela_escolher_secundarias_trava_as_que_vao_junto():
+    import cotw_app
+    import voltar
+    with tempfile.TemporaryDirectory() as tmp:
+        save = core.descrever_pasta(save_falso(tmp))
+        core.fazer_backup_save_completo(save, os.path.join(tmp, 'b'))
+        app, pilha = _app_de_teste(tmp, save)
+        with pilha:
+            app.avisos_aceitos = app.save_confirmado = True
+            app.atualizar_passos()
+            s = core.Save.abrir(save.arquivo)
+            k, item = next((k, i) for k in s.chaves for g in voltar.lista_secundarias(s, k) for i in g
+                           if i.pode and i.junto)
+            app.trocar_modo('secundarias')
+            app.lista.selection_set((str(k),))
+            app.update()
+            assert k in app.links_escolher
+            j = app.abrir_escolha_secundarias(k)
+            app.update()
+            assert all(v.get() for i, v in j.vars.items() if j.itens[i].pode)      # começa com todas
+            j.desmarcar_todas()
+            assert not any(v.get() for v in j.vars.values()) and j.bt_usar.instate(['disabled'])
+            j.vars[item.id].set(True)
+            j.clicou(item.id)
+            for d in item.junto:
+                assert j.vars[d].get() and j.caixas[d].instate(['disabled']), d
+                assert j.nomes[item.id] in j.notas[d].nota.cget('text')
+            j.vars[item.junto[0]].set(False)            # tentar desmarcar uma que vai junto: não deixa
+            j.clicou(item.junto[0])
+            assert j.vars[item.junto[0]].get()
+            esperado = {item.id, *item.junto}
+            j.usar()
+            app.update()
+            assert app.sec_escolha[k] == esperado, app.sec_escolha
+            assert str(len(esperado)) in app.texto_chip_secundarias(k, app.situacao_secundarias(k))
+            botoes = app.links_escolher[k]
+            assert botoes.bt_escolher.aceso and not botoes.bt_todas.aceso
+            assert str(len(esperado)) in botoes.bt_escolher.cget('text')
+            botoes.bt_todas.invoke()                    # "Todas as secundárias" desfaz a escolha
+            app.update()
+            assert k not in app.sec_escolha and app.links_escolher[k].bt_todas.aceso
+            app.escolher_secundarias(k, esperado)
+            assert '(teste)' in app.modo_secundarias.titulo.cget('text')
+            assert app.aviso_teste_sec.winfo_exists()
+            app.resetar()
+            app.update()
+            assert k not in app.sec_escolha
+            depois = core.Save.abrir(save.arquivo)
+            restantes = {i.id for g in voltar.lista_secundarias(depois, k) for i in g}
+            assert not (esperado & restantes)
+            app.destroy()
+        idiomas.salvar_config(locais_saves=[])
+
+
+@teste
+def caixinha_que_remonta_a_janela_nao_da_erro_e_modos_na_ordem_nova():
+    import cotw_app
+    with tempfile.TemporaryDirectory() as tmp:
+        save = core.descrever_pasta(save_falso(tmp))
+        app, pilha = _app_de_teste(tmp, save)
+        with pilha:
+            # o aviso de log de uma caixinha já apagada chega com o nome dela (texto), não com ela
+            evento = cotw_app.tk.Event()
+            evento.widget = '.!frame.!checkbutton'
+            cotw_app.App._anotar_opcao(evento)
+            # ordem dos modos: Resetar tudo, Voltar missões da história, Resetar secundárias
+            colunas = [int(m.grid_info()['column']) for m in (app.modo_resetar, app.modo_voltar,
+                                                               app.modo_secundarias)]
+            assert colunas == [0, 1, 2], colunas
+            # fundo com curvas de nível: atrás de tudo e some com o alto contraste
+            assert app.topo_cv is not None and app.topo_cv.winfo_manager() == 'place'
+            img = cotw_app.topografia.imagem(300, 200, '#121314', 'escuro')
+            assert img.size == (300, 200) and img.getextrema() != ((18, 18), (19, 19), (20, 20))
+            faixa = cotw_app.faixa_mapa.montar(None, 400, 120)
+            lisa = cotw_app.faixa_mapa.montar(None, 400, 120, curvas=False)
+            assert faixa.size == lisa.size and faixa.tobytes() != lisa.tobytes()
+            app.mudar_acessibilidade(contraste=True)
+            try:
+                assert app.topo_cv is None
+            finally:
+                app.mudar_acessibilidade(contraste=False)
+            app.destroy()
+
+
+@teste
+def esquecer_pasta_escolhida_tira_da_lista_sem_apagar_nada():
+    import cotw_app
+    from unittest import mock
+    with tempfile.TemporaryDirectory() as tmp:
+        tres_saves(tmp)
+        docs = os.path.join(tmp, 'Documentos')
+        achados = {'lista': core.encontrar_saves([docs])}
+        perguntas = []
+        with mock.patch.object(core, 'encontrar_saves', lambda: achados['lista']),              mock.patch.object(core, 'pasta_do_programa_padrao', lambda: os.path.join(tmp, 'b')),              mock.patch.object(core, 'migrar_pasta_antiga', lambda raiz: None),              mock.patch.object(cotw_app.messagebox, 'showinfo', lambda *a, **k: None),              mock.patch.object(cotw_app.messagebox, 'askyesno', lambda *a, **k: perguntas.append(a) or True):
+            app = cotw_app.App()
+            app.withdraw()
+            app.iniciar()
+            app.update()
+            outra = save_falso(tmp, sub=('OutroLugar', 'Avalanche Studios', 'COTW', 'Saves', '76561190000000009'))
+            escolher = lambda: mock.patch.object(cotw_app.filedialog, 'askdirectory',
+                                                 lambda **k: os.path.join(tmp, 'Documentos', 'OutroLugar'))
+            with escolher():
+                app.escolher_pasta()
+            app.alternar_trocar(True)
+            # só o save escolhido à mão tem o botão "Esquecer pasta"
+            assert [s.pasta for s, _ in app.links_esquecer] == [app.save_atual.pasta], app.links_esquecer
+            assert len(app.saves) == 4
+            s, link = app.links_esquecer[0]
+            assert 'Esquecer pasta' in link.cget('text')
+            app.esquecer_save(s)
+            assert perguntas and 'Nada é apagado' in perguntas[0][1]
+            assert len(app.saves) == 3 and all(x.pasta != outra for x in app.saves)
+            assert app.save_atual is not None and app.save_atual.pasta != outra
+            assert all(l['pasta'] != outra for l in app._locais_lembrados())
+            assert os.path.isfile(os.path.join(outra, core.NOME_ARQUIVO))      # nada apagado
+            assert not app.links_esquecer and len(app.linhas_saves) == 3
+            # mesmo se a busca automática achar a pasta, ela continua esquecida
+            achados['lista'] = achados['lista'] + [core.descrever_pasta(outra)]
+            app.atualizar_saves()
+            assert len(app.saves) == 3
+            # escolher a pasta de novo traz o save de volta
+            with escolher():
+                app.escolher_pasta()
+            assert os.path.normcase(app.save_atual.pasta) == os.path.normcase(outra) and len(app.saves) == 4
+            assert app._pastas_esquecidas() == []
+            app.destroy()
 
 
 print()

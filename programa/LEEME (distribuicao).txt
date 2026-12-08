@@ -7,15 +7,22 @@
 
   Português: LEIA-ME_PRIMEIRO.txt   |   English: README_FIRST.txt
 
+  ¿Prefieres ver en vez de leer? Video tutorial completo en YouTube:
+  https://youtu.be/b17Kao366gI
+  (narrado en portugués: en el reproductor de YouTube, abre Configuración
+  (engranaje) > Pista de audio > Español)
+
 
 RESUMEN EN 30 SEGUNDOS
 ----------------------
   En el juego, reiniciar las misiones borra las de TODOS los mapas a la
   vez. Qué delicado, ¿no? Yo, Mission Rewind, cambio solo el mapa que TÚ
-  elijas, de dos formas:
+  elijas, de tres formas:
 
     * REINICIAR TODO: pone a cero todas las misiones del mapa (como un
       personaje nuevo).
+    * REINICIAR SECUNDARIAS: pone a cero solo las misiones secundarias
+      del mapa; la historia se queda donde está.
     * RETROCEDER MISIONES DE LA HISTORIA: retrocede solo algunas
       misiones de la historia y las rehaces desde ahí (ideal para una
       misión atascada, con errores o con berrinche).
@@ -178,8 +185,9 @@ PASO 3 - COPIA COMPLETA (obligatoria)
     sugiere hacer una nueva. Puedes seguir con la vieja en "Seguir con la
     de X días".
 
-ELIGE QUÉ HACER: "REINICIAR TODO" O "RETROCEDER MISIONES DE LA HISTORIA"
-    En el panel de la derecha hay dos botones lado a lado. ¿Dudas? Haz
+ELIGE QUÉ HACER: "REINICIAR TODO", "REINICIAR SECUNDARIAS" O
+"RETROCEDER MISIONES DE LA HISTORIA"
+    En el panel de la derecha hay tres botones lado a lado. ¿Dudas? Haz
     clic en "¿Cuál elegir? Te lo explico" (tutorial con dibujos).
 
 ELIGE EL MAPA (cuadro MAPAS, a la izquierda)
@@ -192,10 +200,11 @@ ELIGE EL MAPA (cuadro MAPAS, a la izquierda)
     * ⚠ = una actualización del juego cambió misiones de ese mapa después
       de que las jugaste (mira la PARTE 4).
     * "PRÓXIMAMENTE" (al final de la lista) = mapa nuevo que todavía no
-      llegó al juego, como Goodnight Ranch. Puedes ver la foto y el
+      llegó al juego, cuando se anuncie uno. Puedes ver la foto y el
       escudo. Cuando salga, podrás reiniciar y restaurar sus misiones;
       "Retroceder misiones de la historia" llega en una actualización
-      poco después.
+      poco después. Goodnight Ranch, que llegó el 08/12/2026, ya funciona
+      con los tres modos.
 
     REINICIAR TODO
       Pone a cero TODAS las misiones del mapa (historia y secundarias),
@@ -203,6 +212,19 @@ ELIGE EL MAPA (cuadro MAPAS, a la izquierda)
       todos"): la franja de arriba muestra los escudos de todos los
       marcados.
       Haz clic en el botón verde "Reiniciar N mapas" y confirma.
+
+    REINICIAR SECUNDARIAS
+      Pone a cero solo las misiones SECUNDARIAS de los mapas marcados
+      (todas las secundarias del mapa, o solo las que elijas). La historia se queda
+      exactamente donde está, y las secundarias que ya desbloqueó vuelven
+      a aparecer para que las hagas.
+      * "Elegir cuáles" (al lado de cada mapa): marca solo las secundarias
+        que quieres rehacer, por nombre. Las que dependen de ellas vuelven
+        también (marcadas solas), para que la cadena no quede a medias.
+      * Los mapas sin secundarias (ej.: Silver Ridge Peaks, Te Awaroa) o
+        sin ninguna secundaria empezada se omiten, con un aviso.
+      Haz clic en el botón verde "Reiniciar secundarias de N mapas" y
+      confirma.
 
     RETROCEDER MISIONES DE LA HISTORIA
       Haz clic en un mapa. Arriba aparece "Estás en:" con el NOMBRE de la

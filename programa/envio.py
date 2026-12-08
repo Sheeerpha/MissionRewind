@@ -1,7 +1,7 @@
 """Envio de sugestões e erros para o Sherpa (etapa 8 da 1.0).
 
 Vai por um Formulário Google (as respostas caem numa planilha do Sherpa). Só é enviado o que a
-pessoa escreveu, o tipo, a versão do programa e, SE ela marcar a caixinha, o log (já mascarado:
+pessoa escreveu, o tipo, a versão do programa e, SE ela marcar a caixinha, os últimos 5 logs (já mascarados:
 sem nome de usuário, nome do PC nem conta). O contato é opcional.
 
 Enquanto o formulário não estiver configurado (FORMULARIO vazio), o programa copia o texto e
@@ -22,7 +22,7 @@ import registro
 FORMULARIO = '1FAIpQLScsPc15ghgOaCAtE3uaLxD6faGrqJCCQ8W2Q6RmYiABbnlD9g'
 CAMPOS = {'tipo': '1575285179', 'texto': '1137280769', 'contato': '707716746', 'versao': '1874056908',
           'log': '564877638'}
-LIMITE_LOG = 20000
+LIMITE_LOG = 45000   # os últimos 5 logs juntos (uma célula da planilha aceita até 50.000 letras)
 
 
 def ligado():
@@ -36,7 +36,7 @@ def url():
 def montar(tipo, texto, contato='', versao='', log=''):
     """Campos do formulário (o texto e o log passam pela máscara de dados pessoais)."""
     valores = {'tipo': tipo, 'texto': registro.mascarar(texto or ''), 'contato': (contato or '').strip(),
-               'versao': versao, 'log': registro.mascarar(log or '')[-LIMITE_LOG:]}
+               'versao': versao, 'log': registro.mascarar(log or '')[:LIMITE_LOG]}
     return {f'entry.{CAMPOS[k]}' if not str(CAMPOS[k]).startswith('entry.') else CAMPOS[k]: v
             for k, v in valores.items() if CAMPOS.get(k) and v}
 

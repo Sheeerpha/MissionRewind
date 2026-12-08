@@ -24,9 +24,9 @@ MAPA_DAS_MENSAGENS = {
     4: ('G13', 'G14', 'G15'), 6: ('G16', 'G17', 'G18'), 8: ('G19', 'G20', 'G21'), 9: ('G22', 'G23', 'G24'),
     10: ('G25', 'G26', 'G27'), 11: ('G28', 'G29', 'G30'), 12: ('G31', 'G32', 'G33'), 13: ('G34', 'G35', 'G36'),
     14: ('G37', 'G38', 'G39'), 16: ('G40', 'G41', 'G42'), 17: ('G43', 'G44', 'G45'), 18: ('G46', 'G47', 'G48'),
-    19: ('G49', 'G50', 'G51'), 20: ('G52', 'G53', 'G54'), 21: ('G55', 'G56', 'G57'),
+    19: ('G49', 'G50', 'G51'), 20: ('G52', 'G53', 'G54'), 21: ('G55', 'G56', 'G57'), 22: ('G58', 'G59', 'G60'),
 }
-MAPAS_CAUDA_BRANCA = {1, 11, 12, 13, 14, 19, 21}  # veado-de-cauda-branca
+MAPAS_CAUDA_BRANCA = {1, 11, 12, 13, 14, 19, 21, 22}  # veado-de-cauda-branca
 RAROS_DO_MAPA = {1: ('R01',), 9: ('R02',), 12: ('R03',), 20: ('R06',), 2: ('R07',)}
 LIMITE_ACHADOS = 3           # achados novos por abertura
 INTERVALO_PIADAS = 45        # segundos entre duas piadas soltas
@@ -368,7 +368,7 @@ class Zoeira:
         return self._piada('desmarcou', ('H11',))
 
     def trocou_modo(self, modo):
-        codigos = ('I01', 'I02') if modo == 'resetar' else ('I03', 'I04')
+        codigos = {'resetar': ('I01', 'I02'), 'secundarias': ('I11', 'I12')}.get(modo, ('I03', 'I04'))
         return self._piada('modo_' + modo, codigos, sempre=True)    # o app só chama 1× por modo por abertura
 
     def linha_do_tempo(self, n, minimo, maximo):

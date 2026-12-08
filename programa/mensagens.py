@@ -350,6 +350,16 @@ MSG = {
     'G57': (P, 'Os Andes te esperam. A anta-sul-americana também, bem devagar, sem marcar horário.',
             'The Andes await. So does the South American tapir, very slowly, no appointment needed.',
             'Los Andes te esperan. El tapir también, muy despacito y sin cita previa.'),
+    # Goodnight Ranch (chave 22), aprovadas pelo usuário em 08/12/2026
+    'G58': (P, 'Goodnight Ranch: bisão, órix-de-cimitarra e ankole-watusi. Os chifres aqui são maiores que a sua lista de missões.',
+            'Goodnight Ranch: bison, scimitar-horned oryx and Ankole-Watusi. The horns here are bigger than your mission list.',
+            'Goodnight Ranch: bisonte, órix de cimitarra y ankole-watusi. Aquí los cuernos son más grandes que tu lista de misiones.'),
+    'G59': (P, 'Texas! O porco-bravo já chegou bagunçando tudo. Pelo menos as missões eu arrumo.',
+            'Texas! The wild hog already showed up and wrecked everything. At least I can sort out the missions.',
+            '¡Texas! El cerdo salvaje ya llegó desordenándolo todo. Por lo menos las misiones las arreglo yo.'),
+    'G60': (P, 'Goodnight Ranch: dezesseis espécies e um peru do Rio Grande desconfiado de você. Boa noite e boa caça.',
+            'Goodnight Ranch: sixteen species and one Rio Grande turkey that does not trust you. Good night and good hunting.',
+            'Goodnight Ranch: dieciséis especies y un pavo del Río Grande que desconfía de ti. Buenas noches y buena caza.'),
 
     # 8. Casos especiais e vários mapas
     'H01': (P, 'Esse mapa já está zerado. Resetar de novo não muda nada… mas admiro a dedicação. É tipo varrer chão limpo.',
@@ -432,6 +442,12 @@ MSG = {
     'I10': (P, 'Calma no arrasta-arrasta, a linha do tempo não foge. E meus pixels enjoam.',
             "Easy on the dragging, the timeline isn't going anywhere. And my pixels get seasick.",
             'Calma con tanto arrastre, la línea de tiempo no se escapa. Y mis píxeles se marean.'),
+    'I11': (P, 'Modo faxina nas secundárias: a história fica quietinha onde está, só os bicos do mapa voltam pro começo.',
+            'Side-mission cleanup mode: the story stays right where it is, only the side jobs go back to the start.',
+            'Modo limpieza de secundarias: la historia se queda quietita donde está, solo los encargos vuelven al principio.'),
+    'I12': (P, 'Resetar secundárias: os favores do mapa voltam a zero e a história nem percebe que eu passei por aqui.',
+            "Reset side missions: the map's favors go back to zero and the story won't even notice I was here.",
+            'Reiniciar secundarias: los favores del mapa vuelven a cero y la historia ni se entera de que pasé por aquí.'),
 
     # 10. Confirmação, Pronto e erro
     'J01': (P, 'Última chance de pensar. Mas relaxa, tem backup. Eu sempre tenho backup.',

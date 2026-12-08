@@ -349,3 +349,202 @@ def voltar_missoes(save, chave, n, raiz_backups):
     registro.log(f'Voltar missões: {core.nome_do_mapa(chave)}, {n} da história, {len(ids)} missões ao modelo '
                  f'({datetime.datetime.now():%H:%M:%S}).')
     return backup
+
+
+# ---------------------------------------------------------------- 1.2: resetar só as secundárias
+# Nenhuma missão da história depende de uma secundária (conferido nos 19 mapas): voltar TODAS as
+# secundárias de um mapa ao modelo zerado não mexe na história. Junto voltam os registros que
+# dependem delas (só secundárias ou gatilhos invisíveis). Se alguma missão da história aparecer
+# nesse conjunto (um mapa novo diferente), o mapa é recusado.
+
+def _fecho(plano, inicio):
+    """Os ids de 'inicio' e tudo que depende deles (em qualquer profundidade)."""
+    pilha, out = list(inicio), set()
+    while pilha:
+        i = pilha.pop()
+        if i in out:
+            continue
+        out.add(i)
+        pilha.extend(plano.dependentes.get(i, ()))
+    return out
+
+
+def secundarias_do_mapa(save_obj, chave, escolhidas=None):
+    """Ids que voltam ao resetar as secundárias do mapa (lista vazia: o mapa não tem secundárias).
+    'escolhidas' = só essas secundárias (e o que depende delas); None = todas.
+    Levanta ErroSave se o conjunto pegaria alguma missão da história."""
+    plano = planejar(save_obj, chave)
+    if plano is None:
+        return []
+    visiveis = [m.id for m in plano.missoes.values() if m.tipo == 'S' and m.visivel]
+    if escolhidas is not None:
+        if any(i not in visiveis for i in escolhidas):
+            raise core.ErroSave(t('erro_secundarias_historia'))
+        visiveis = [i for i in visiveis if i in set(escolhidas)]
+    out = _fecho(plano, visiveis)
+    if any(plano.missoes[i].tipo == 'M' and plano.missoes[i].visivel for i in out):
+        raise core.ErroSave(t('erro_secundarias_historia'))
+    return [i for i in plano.missoes if i in out]
+
+
+@dataclass
+class ItemSecundaria:
+    """Uma secundária na lista "Escolher quais" (só as começadas ou concluídas aparecem)."""
+    missao: Missao
+    junto: list                 # outras secundárias com progresso que voltam junto com esta (dependem dela)
+    pode: bool                  # False: alguma parte mudou numa atualização ou pegaria a história
+
+    @property
+    def id(self):
+        return self.missao.id
+
+
+def lista_secundarias(save_obj, chave):
+    """Grupos de secundárias com progresso, para escolher quais resetar.
+
+    Cada grupo é uma "corrente": secundárias ligadas entre si (uma libera a outra). Dentro do
+    grupo, na ordem em que são jogadas. Marcar uma secundária leva junto as que dependem dela,
+    então a corrente nunca fica com um pedaço depois sem o pedaço de antes."""
+    plano = planejar(save_obj, chave)
+    if plano is None:
+        return []
+    raw = save_obj.raw
+    presentes = missoes_no_save(save_obj, chave)
+    visiveis = {m.id: m for m in plano.missoes.values() if m.tipo == 'S' and m.visivel}
+    if not visiveis:
+        return []
+    ordem = [m.id for m in ordem_de_jogo(plano.missoes) if m.id in visiveis]
+    progresso = {i for i in visiveis if not _intocada(raw, arvore(raw, presentes[i]))}
+    pai = {i: i for i in visiveis}
+
+    def raiz(i):
+        while pai[i] != i:
+            pai[i] = pai[pai[i]]
+            i = pai[i]
+        return i
+
+    fechos = {}
+    for i in visiveis:
+        fechos[i] = _fecho(plano, [i])
+        for j in fechos[i]:
+            if j in visiveis:
+                pai[raiz(j)] = raiz(i)
+    grupos = {}
+    for i in ordem:
+        if i not in progresso:
+            continue
+        f = fechos[i]
+        pode = (not any(plano.missoes[j].tipo == 'M' and plano.missoes[j].visivel for j in f)
+                and not _problemas_dos_ids(save_obj, chave, [j for j in plano.missoes if j in f]))
+        junto = [j for j in ordem if j in f and j != i and j in progresso]
+        grupos.setdefault(raiz(i), []).append(ItemSecundaria(visiveis[i], junto, pode))
+    return list(grupos.values())
+
+
+def _problemas_dos_ids(save_obj, chave, ids):
+    d = dados()[str(chave)]
+    presentes = missoes_no_save(save_obj, chave)
+    out = []
+    for mid in ids:
+        modelo = d['modelos'].get(str(mid))
+        arv = arvore(save_obj.raw, presentes[mid])
+        if _intocada(save_obj.raw, arv):
+            continue
+        if modelo is None:
+            out.append((mid, 'sem_modelo'))
+            continue
+        ids_save = [(i, nf) for _, i, nf in arv]
+        ids_modelo = [(modelo[k], modelo[k + 4]) for k in range(0, len(modelo), 5)]
+        if ids_save != ids_modelo:
+            out.append((mid, 'mudou'))
+    return out
+
+
+def situacao_secundarias(save_obj, chave):
+    """('ok', feitas, total) | ('sem', 0, 0) sem secundárias | ('nada', 0, total) nenhuma com
+    progresso | ('mudou', feitas, total) o jogo mudou alguma delas (só o Resetar tudo serve)."""
+    try:
+        ids = secundarias_do_mapa(save_obj, chave)
+    except core.ErroSave:
+        return 'mudou', 0, 0
+    plano = planejar(save_obj, chave) if ids else None
+    if not ids or plano is None:
+        return 'sem', 0, 0
+    visiveis = [m for m in plano.missoes.values() if m.tipo == 'S' and m.visivel]
+    feitas = sum(m.estado == core.CONCLUIDA for m in visiveis)   # igual à linha "Sec." da lista
+    if _problemas_dos_ids(save_obj, chave, ids):
+        return 'mudou', feitas, len(visiveis)
+    presentes = missoes_no_save(save_obj, chave)
+    if all(_intocada(save_obj.raw, arvore(save_obj.raw, presentes[i])) for i in ids):
+        return 'nada', 0, len(visiveis)
+    return 'ok', feitas, len(visiveis)
+
+
+def _montar_ids(raw, save_obj, chave, ids):
+    """Grava em 'raw' os estados do modelo zerado para os ids (e esvazia as anotações)."""
+    d = dados()[str(chave)]
+    presentes = missoes_no_save(save_obj, chave)
+    for mid in ids:
+        arv = arvore(raw, presentes[mid])
+        modelo = d['modelos'].get(str(mid))
+        if _intocada(raw, arv) and (modelo is None or len(modelo) != 5 * len(arv)):
+            continue
+        for k, (q, _i, _nf) in enumerate(arv):
+            done, track, comp = modelo[5 * k + 1:5 * k + 4]
+            struct.pack_into('<iBB', raw, q + 4, done, track, comp)
+            _esvaziar_vo(raw, q)
+
+
+def secundarias_com_progresso(save_obj, chave, ids):
+    """Dos ids, as secundárias visíveis que tinham progresso (as que a pessoa vê voltar)."""
+    plano = planejar(save_obj, chave)
+    presentes = missoes_no_save(save_obj, chave)
+    return [i for i in ids if plano and i in plano.missoes and plano.missoes[i].tipo == 'S'
+            and plano.missoes[i].visivel and not _intocada(save_obj.raw, arvore(save_obj.raw, presentes[i]))]
+
+
+def _como_escolha(chaves):
+    """Lista de chaves (todas as secundárias) ou {chave: secundárias escolhidas ou None}."""
+    return dict(chaves) if isinstance(chaves, dict) else {k: None for k in chaves}
+
+
+def montar_secundarias(save_obj, chaves):
+    """Devolve (bytes do novo arquivo, raw esperado, {chave: ids voltados}).
+    'chaves' = lista de mapas (todas as secundárias) ou {chave: secundárias escolhidas ou None}."""
+    raw = bytearray(save_obj.raw)
+    voltados = {}
+    for chave, escolhidas in _como_escolha(chaves).items():
+        if escolhidas is not None and not escolhidas:
+            raise core.ErroSave(t('erro_sem_secundarias', mapa=core.nome_do_mapa(chave)))
+        ids = secundarias_do_mapa(save_obj, chave, escolhidas)
+        if not ids:
+            raise core.ErroSave(t('erro_sem_secundarias', mapa=core.nome_do_mapa(chave)))
+        if _problemas_dos_ids(save_obj, chave, ids):
+            raise core.ErroSave(t('erro_secundarias_mudou', mapa=core.nome_do_mapa(chave)))
+        _montar_ids(raw, save_obj, chave, ids)
+        voltados[chave] = ids
+    return core.montar_arquivo(save_obj.cabecalho, raw), bytes(raw), voltados
+
+
+@registro.medir('resetar secundárias')
+def resetar_secundarias(save, chaves, raiz_backups):
+    """Faz backup das missões, volta todas as secundárias dos mapas ao começo, confere e grava."""
+    if core.jogo_aberto():
+        raise core.ErroSave(t('erro_jogo_aberto'))
+    escolha = _como_escolha(chaves)
+    if not escolha:
+        raise core.ErroSave(t('selecione_mapa'))
+    chaves = tuple(escolha)
+    original = core.Save.abrir(save.arquivo)
+    novo_bytes, raw_esperado, voltados = montar_secundarias(original, escolha)
+    conferir(original, novo_bytes, raw_esperado)
+    backup = core.fazer_backup(save, raiz_backups, 'secundarias', chaves=chaves)
+    core.gravar_missoes(save, novo_bytes, lambda c: conferir(original, c, raw_esperado), raiz_backups, backup,
+                        'secundarias', original=original)
+    n = None
+    if any(e is not None for e in escolha.values()):      # só algumas: o histórico diz quantas
+        n = sum(len(secundarias_com_progresso(original, k, ids)) for k, ids in voltados.items())
+    core.registrar_historico(save, raiz_backups, 'secundarias', chaves=chaves, n=n)
+    registro.log('Secundárias resetadas: ' + ', '.join(f'{core.nome_do_mapa(k)} ({len(v)} registros)'
+                                                      for k, v in voltados.items()))
+    return backup

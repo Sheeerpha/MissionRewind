@@ -7,15 +7,22 @@
 
   Português: LEIA-ME_PRIMEIRO.txt   |   Español: LEEME_PRIMERO.txt
 
+  Rather watch than read? Full video tutorial on YouTube:
+  https://youtu.be/b17Kao366gI
+  (narrated in Portuguese: in the YouTube player, open Settings (gear)
+  > Audio track > English)
+
 
 SUMMARY IN 30 SECONDS
 ---------------------
   In the game, resetting missions wipes the missions of EVERY map at once.
   Charming, right? I'm Mission Rewind, and I change only the map YOU
-  choose, in two ways:
+  choose, in three ways:
 
     * RESET EVERYTHING: clears all missions of the map (like a new
       character).
+    * RESET SIDE MISSIONS: clears only the side missions of the map; the
+      story stays where it is.
     * REWIND STORY MISSIONS: rewinds only a few story missions and you
       replay from there (great for a mission that got stuck, bugged or
       threw a tantrum).
@@ -172,8 +179,9 @@ STEP 3 - FULL BACKUP (required)
     suggests a new one. You can go on with the old one with "Continue with
     the X-day-old one".
 
-CHOOSE WHAT TO DO: "RESET EVERYTHING" OR "REWIND STORY MISSIONS"
-    In the right panel there are two buttons side by side. Not sure? Click
+CHOOSE WHAT TO DO: "RESET EVERYTHING", "RESET SIDE MISSIONS" OR
+"REWIND STORY MISSIONS"
+    In the right panel there are three buttons side by side. Not sure? Click
     "Which one? Let me explain" (an illustrated tutorial).
 
 CHOOSE THE MAP (MAPS box, on the left)
@@ -184,15 +192,27 @@ CHOOSE THE MAP (MAPS box, on the left)
     * ⚠ = a game update changed missions of that map after you played
       them (see PART 4).
     * "COMING SOON" (at the end of the list) = a new map that has not
-      reached the game yet, like Goodnight Ranch. You can see its photo and
-      badge. When it comes out, you can reset and restore its missions;
-      "Rewind story missions" comes in an update shortly after.
+      reached the game yet, when one is announced. You can see its photo
+      and badge. When it comes out, you can reset and restore its missions;
+      "Rewind story missions" comes in an update shortly after. Goodnight
+      Ranch, which arrived on 12/08/2026, already works with all three modes.
 
     RESET EVERYTHING
       Clears ALL missions of the map (story and side), like a new
       character. You can tick several maps (or "Tick all"): the top banner
       shows the badges of all ticked maps.
       Click the green "Reset N maps" button and confirm.
+
+    RESET SIDE MISSIONS
+      Clears only the SIDE missions of the ticked maps (all side
+      missions of the map, or only the ones you choose). The story stays exactly where it is, and side
+      missions it already unlocked show up again for you to do.
+      * "Choose which" (next to each map): tick only the side missions you
+        want to replay, by name. The ones that depend on them come back too
+        (ticked for you), so the chain is never left half done.
+      * Maps with no side missions (e.g. Silver Ridge Peaks, Te Awaroa) or
+        with no side mission started are skipped, with a warning.
+      Click the green "Reset side missions of N maps" button and confirm.
 
     REWIND STORY MISSIONS
       Click a map. At the top you see "You are on:" with the NAME of the

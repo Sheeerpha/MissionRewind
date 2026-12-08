@@ -71,6 +71,7 @@ MAPAS = {
     19: 'Askiy Ridge',
     20: 'Tòrr nan Sithean',
     21: 'Intisuyu',
+    22: 'Goodnight Ranch',      # chegou em 08/12/2026 (reserve_22, "texas")
 }
 
 PROCESSOS_DO_JOGO = ('thehuntercotw_f.exe',)
@@ -97,7 +98,8 @@ class MapaEmBreve:
 
 
 # A chave do mapa no save só se sabe quando ele sair: por isso não tem número aqui.
-EM_BREVE = (MapaEmBreve('goodnight', 'Goodnight Ranch', datetime.date(2026, 12, 8)),)
+# Ex.: MapaEmBreve('goodnight', 'Goodnight Ranch', datetime.date(2026, 12, 8)) — já chegou (chave 22).
+EM_BREVE = ()
 
 
 def mapas_em_breve(hoje=None):
@@ -826,6 +828,8 @@ def titulo_do_backup(tipo, chaves=(), origem=None, n=None):
         if n is None:          # vários mapas de uma vez (modo dev)
             return t('titulo_voltar_lote', mapas=', '.join(nome_do_mapa(k) for k in chaves))
         return t('titulo_voltar', mapa=nome_do_mapa(chaves[0]), n=n)
+    if tipo == 'secundarias' and chaves:
+        return t('titulo_secundarias', nomes=', '.join(nome_do_mapa(k) for k in chaves))
     if tipo == 'avancar' and chaves:
         if n is None:
             return t('titulo_avancar_lote', mapas=', '.join(nome_do_mapa(k) for k in chaves))
@@ -851,7 +855,7 @@ class Backup:
     @property
     def titulo(self):
         """Motivo no idioma atual (backups antigos mostram o texto que foi gravado)."""
-        if self.tipo in ('reset', 'restauracao', 'voltar', 'avancar'):
+        if self.tipo in ('reset', 'restauracao', 'voltar', 'avancar', 'secundarias'):
             return titulo_do_backup(self.tipo, self.chaves, self.origem, self.n)
         return self.titulo_salvo
 
@@ -888,7 +892,7 @@ def _rotulo_pasta_missoes(chaves, tipo):
     if chaves:
         return ', '.join(nome_do_mapa(k).split()[0] for k in chaves)
     return {'reset': 'Mission Reset', 'restauracao': 'Before Restore', 'voltar': 'Before Rewind',
-            'avancar': 'Before Advance'}.get(tipo, 'Mission Backup')
+            'avancar': 'Before Advance', 'secundarias': 'Side Reset'}.get(tipo, 'Mission Backup')
 
 
 @registro.medir('backup das missões')
@@ -1837,7 +1841,7 @@ def mapas_para_mostrar(save, raiz_backups):
 # Histórico do que o programa fez em cada save (historico.json, junto dos backups)
 #
 # Cada item: {'quando': 'AAAA-MM-DDTHH:MM:SS', 'acao': ..., 'chaves': [...], 'n': ..., 'origem': ...}
-#   acao = 'reset' | 'voltar' | 'restaurar_missoes' | 'backup_save' | 'restaurar_save'
+#   acao = 'reset' | 'secundarias' | 'voltar' | 'restaurar_missoes' | 'backup_save' | 'restaurar_save'
 # Saves mexidos antes da 1.0 não têm o arquivo: na primeira leitura ele é montado com os
 # backups que ainda existem (cada mudança sempre fez um backup antes).
 # ---------------------------------------------------------------------------
@@ -1851,7 +1855,8 @@ def _arquivo_historico(save, raiz):
 
 def _historico_dos_backups(save, raiz):
     itens = []
-    acoes = {'reset': 'reset', 'voltar': 'voltar', 'avancar': 'avancar', 'restauracao': 'restaurar_missoes'}
+    acoes = {'reset': 'reset', 'voltar': 'voltar', 'avancar': 'avancar', 'restauracao': 'restaurar_missoes',
+             'secundarias': 'secundarias'}
     try:
         for b in listar_backups(save, raiz):
             if b.tipo in acoes:
@@ -1905,9 +1910,12 @@ def registrar_historico(save, raiz, acao, chaves=(), n=None, origem=None):
                 'chaves': [int(k) for k in chaves], 'n': n,
                 'origem': origem.isoformat(timespec='seconds') if origem else None}
         # o backup de antes já pode ter entrado (montado agora dos backups): não repete
-        if not any(i.get('acao') == acao and i.get('quando', '')[:16] == item['quando'][:16]
-                   and i.get('chaves', []) == item['chaves'] for i in dados['itens'][-3:]):
+        igual = [i for i in dados['itens'][-3:] if i.get('acao') == acao and i.get('quando', '')[:16] == item['quando'][:16]
+                 and i.get('chaves', []) == item['chaves']]
+        if not igual:
             dados['itens'].append(item)
+        elif n is not None:
+            igual[-1]['n'] = n          # o item montado do backup não sabia quantas
         dados['itens'] = dados['itens'][-LIMITE_HISTORICO:]
         os.makedirs(os.path.dirname(caminho), exist_ok=True)
         with open(caminho, 'w', encoding='utf-8') as f:
@@ -1929,6 +1937,9 @@ def texto_do_historico(item):
             pass
     if acao == 'reset':
         return t('hist_reset', n=len(chaves), mapas=nomes)
+    if acao == 'secundarias':
+        n = item.get('n')
+        return t('hist_secundarias', mapas=nomes) if n is None else t('hist_secundarias_algumas', n=n, mapas=nomes)
     if acao == 'voltar':
         n = item.get('n')
         mapa = nome_do_mapa(chaves[0]) if chaves else '?'

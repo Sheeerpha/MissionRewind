@@ -9,10 +9,13 @@ import sys
 
 from PIL import Image, ImageDraw, ImageTk
 
+import topografia
+
 # Cor de cada mapa (quadradinho da lista e fundo quando não há imagem)
 CORES = {0: '#6e9a55', 1: '#3f7a6a', 2: '#566a6e', 3: '#c98f48', 4: '#9a7b4c', 6: '#7d9bb3', 8: '#b59a5a',
          9: '#8a8f6a', 10: '#3e7f5c', 11: '#c08a52', 12: '#6f8f4e', 13: '#2c5468', 14: '#a0623f', 16: '#4b9a7e',
-         17: '#8e8ca8', 18: '#7a9a6a', 19: '#9aa4ae', 20: '#6e7f62', 21: '#7f9a52'}
+         17: '#8e8ca8', 18: '#7a9a6a', 19: '#9aa4ae', 20: '#6e7f62', 21: '#7f9a52',
+          22: '#a8553a'}
 COR_PADRAO = '#5f7f70'
 
 _originais = {}
@@ -222,8 +225,9 @@ def _por_brasao(img, b, caixa, altura):
     img.alpha_composite(_opacidade(br, 0.92), (x, y))
 
 
-def montar(chaves, largura, altura, escurecer=True):
-    """Imagem (PIL) da faixa: 1 mapa, vários mapas em grade, ou degradê neutro (nenhum)."""
+def montar(chaves, largura, altura, escurecer=True, curvas=True):
+    """Imagem (PIL) da faixa: 1 mapa, vários mapas em grade, ou degradê neutro (nenhum).
+    Sem mapa, o degradê ganha curvas de nível (curvas=False tira, ex.: alto contraste)."""
     largura, altura = max(1, int(largura)), max(1, int(altura))
     ks = _lista(chaves)
     fotos = [_original(k) for k in ks]
@@ -236,7 +240,8 @@ def montar(chaves, largura, altura, escurecer=True):
             f = x / max(1, largura - 1)
             d.line([(x, 0), (x, altura)], fill=tuple(round(a[i] + (b[i] - a[i]) * f) for i in range(3)))
         if not ks:
-            return _escurecer(img, False) if escurecer else img
+            img = _escurecer(img, False) if escurecer else img
+            return topografia.sobre(img) if curvas else img
     elif len(ks) == 1:
         img = _cobrir(fotos[0], largura, altura)
     else:
